@@ -44,7 +44,7 @@ export class DeviceConnection {
 	private static readonly DIRECT_CONNECT_TIMEOUT_MS = 8000;
 	/** 首次配对由用户主动触发，给连接和 services 发现稍长一点时间，但不能无限卡住。 */
 	private static readonly PAIRING_CONNECT_TIMEOUT_MS = 15000;
-	/** 停止扫描/断开后给系统 BLE 栈一点释放时间，再重新启动绑定广播扫描。 */
+	/** 停止扫描/断开后给系统 BLE 栈一点释放时间，再重新启动绑定广播扫描或发起 GATT 连接。 */
 	private static readonly BOUND_BROADCAST_RESTART_DELAY_MS = 600;
 	/** 保活检查时，绑定广播扫描超过 70 秒无回调就认为扫描管线停摆。 */
 	private static readonly BOUND_BROADCAST_MAINTAIN_IDLE_MS = 70 * 1000;
@@ -689,6 +689,7 @@ export class DeviceConnection {
 		logger.info("bluetooth", `[BOOM] 切换连接模式: reason=${reason}, bound=${boundId}`);
 		if (boundId == "") return false;
 		await this.stopBluetoothSearch();
+		await sleepTimeout(DeviceConnection.BOUND_BROADCAST_RESTART_DELAY_MS);
 		if (this.device.currentDeviceId != "") {
 			logger.info(
 				"bluetooth",
