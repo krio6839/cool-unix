@@ -46,10 +46,14 @@ export class DeviceConnection {
 	private static readonly PAIRING_CONNECT_TIMEOUT_MS = 15000;
 	/** 停止扫描/断开后给系统 BLE 栈一点释放时间，再重新启动绑定广播扫描或发起 GATT 连接。 */
 	private static readonly BOUND_BROADCAST_RESTART_DELAY_MS = 600;
-	/** 保活检查时，绑定广播扫描超过 70 秒无回调就认为扫描管线停摆。 */
-	private static readonly BOUND_BROADCAST_MAINTAIN_IDLE_MS = 70 * 1000;
-	/** startDiscovery 系统异常时才重建适配器，15 秒内只允许一次，避免恢复逻辑自身打架。 */
-	private static readonly SCAN_HARD_RECOVERY_COOLDOWN_MS = 15000;
+	/**
+	 * 设备离场期间，扫描最多连续跑这么久就兜底重开一次。
+	 *
+	 * 插件可能在没有任何回调的情况下静默停止扫描，且 `discovering` 不翻转
+	 * （`startDiscovery` 曾挂起 1 小时 47 分），单靠状态变量发现不了。离场时重启是
+	 * 安全的：这期间不会发起连接，清空发现表没有代价，只保证设备回来时确实有扫描在跑。
+	 */
+	private static readonly ABSENCE_SCAN_REFRESH_MS = 10 * 60 * 1000;
 	/** 首次配对扫描窗口：期间发现设备会先弹窗，扫描继续累计到 30 秒。 */
 	private static readonly PAIRING_SCAN_TIMEOUT_MS = 30000;
 	private _isInitializingBluetooth: boolean = false;
@@ -62,7 +66,10 @@ export class DeviceConnection {
 	private _connectionStateListening: boolean = false;
 	private _adapterResetting: boolean = false;
 	private _scanHardRecovering: boolean = false;
-	private _lastScanHardRecoverAt: number = 0;
+	/** `startDiscovery` 在途。这期间 `discovering` 还没翻成 true，不能据此判扫描坏了。 */
+	private _scanStarting: boolean = false;
+	/** 最近一次扫描成功启动的时刻，设备离场时的兜底重启按它计时。 */
+	private _lastScanStartedAt: number = 0;
 	private _pairingScanTimer: number = 0;
 	private _broadcastScanRecoverTimer: number = 0;
 	private _pairingPickerVisible: boolean = false;
@@ -235,30 +242,40 @@ export class DeviceConnection {
 		if (boundId == "") return false;
 		const gattBusy = this.device.isGattTaskBusy();
 		const scanning = this._isSearching == true && this._scanPurpose == "boundBroadcast";
-		const idleMs = this.device.broadcast.getBoundScanIdleMs();
+		const discovering = this.device.discovering;
 		logger.info(
 			"bluetooth",
-			`[SCAN] 检查绑定广播扫描: reason=${reason}, bound=${boundId}, scanning=${scanning}, purpose=${this._scanPurpose}, current=${this.device.currentDeviceId}, gattBusy=${gattBusy}, idleMs=${idleMs}, maxIdleMs=${DeviceConnection.BOUND_BROADCAST_MAINTAIN_IDLE_MS}`
+			`[SCAN] 检查绑定广播扫描: reason=${reason}, bound=${boundId}, scanning=${scanning}, purpose=${this._scanPurpose}, current=${this.device.currentDeviceId}, gattBusy=${gattBusy}, discovering=${discovering}`
 		);
 		if (this.device.currentDeviceId != "") return false;
 		if (this.device.isDeletingDevice == true) return false;
 		if (gattBusy == true) return false;
-		if (
-			scanning == true &&
-			this.device.broadcast.hasRecentBoundScanActivity(
-				DeviceConnection.BOUND_BROADCAST_MAINTAIN_IDLE_MS
-			) == true
-		) {
-			return true;
-		}
-		if (scanning == true) {
+		// 没在扫就启动，与离场无关：设备不在时更要有扫描在等它回来。
+		if (scanning == false) return await this.startBoundBroadcastScan();
+		// startDiscovery 在途时 discovering 还没翻 true，此刻不能判定扫描坏了。
+		if (this._scanStarting == true) return true;
+		// 离场时扫描该继续跑着等设备回来，不定时重启——那会清空发现表、让设备回来后的
+		// 首次连接 10002。只留一道很慢的兜底：插件可能静默停止扫描且不翻转 discovering，
+		// 那种情况只能靠定期重开来恢复。离场期间不发起连接，重开没有代价。
+		if (this.device.presence.isAbsent() == true) {
+			if (Date.now() - this._lastScanStartedAt < DeviceConnection.ABSENCE_SCAN_REFRESH_MS) {
+				return true;
+			}
 			logger.warn(
 				"bluetooth",
-				`[SCAN] 绑定广播扫描无活跃回调，重启扫描: reason=${reason}, idleMs=${idleMs}`
+				`[SCAN] 设备离场且扫描已运行超时，兜底重开一次: reason=${reason}, startedAt=${this._lastScanStartedAt}`
 			);
 			return await this.restartBoundBroadcastScan(reason, false);
 		}
-		return await this.startBoundBroadcastScan();
+		// 判据只能是 discovering：按 deviceId 过滤的扫描收不到回调，既可能是扫描坏了、
+		// 也可能是设备不在场，无法区分。拿「多久没回调」当判据会导致设备一离场就无限
+		// 重启扫描、清空插件发现表，让设备回来后的首次连接 10002。
+		if (discovering == true) return true;
+		logger.warn(
+			"bluetooth",
+			`[SCAN] 系统报告未在扫描，重启扫描: reason=${reason}, scanning=${scanning}, discovering=${discovering}`
+		);
+		return await this.restartBoundBroadcastScan(reason, false);
 	}
 
 	private startBoundBroadcastScanSafely(reason: string): void {
@@ -399,6 +416,7 @@ export class DeviceConnection {
 		}
 		this._isSearching = true;
 		this._scanPurpose = purpose;
+		this._scanStarting = true;
 		this.device.broadcast.setBoundBroadcastScanning(purpose == "boundBroadcast");
 
 		try {
@@ -433,6 +451,10 @@ export class DeviceConnection {
 				return false;
 			}
 			logger.info("bluetooth", "[SCAN] 扫描已启动", `purpose=${purpose}`);
+			// 主动置真：个别机型不回调适配器状态，若只依赖回调，`discovering` 会一直是
+			// false，心跳每分钟都判定「系统没在扫」并重启一次。
+			this.device.discovering = true;
+			this._lastScanStartedAt = Date.now();
 			if (purpose != "boundBroadcast") {
 				this._schedulePairingScanTimeout();
 			}
@@ -443,6 +465,8 @@ export class DeviceConnection {
 			offDeviceFound();
 			logger.error("bluetooth", "[SCAN] 扫描异常", `${e}`);
 			throw e;
+		} finally {
+			this._scanStarting = false;
 		}
 		//#endif
 		return false;
@@ -451,16 +475,7 @@ export class DeviceConnection {
 	private async hardRecoverAndStartScan(purpose: ScanPurpose, reason: string): Promise<boolean> {
 		//#ifndef H5
 		if (this._scanHardRecovering == true) return false;
-		const now = Date.now();
-		if (
-			this._lastScanHardRecoverAt > 0 &&
-			now - this._lastScanHardRecoverAt < DeviceConnection.SCAN_HARD_RECOVERY_COOLDOWN_MS
-		) {
-			logger.warn("bluetooth", `[SCAN] 硬恢复冷却中，跳过: purpose=${purpose}`);
-			return false;
-		}
 		this._scanHardRecovering = true;
-		this._lastScanHardRecoverAt = now;
 		try {
 			logger.warn("bluetooth", `[SCAN] 扫描启动失败，执行硬恢复: ${reason}`);
 			this._clearPairingScanTimeout();
@@ -482,6 +497,8 @@ export class DeviceConnection {
 			const ok = await startDiscovery(this.getScanFilterDeviceId(purpose));
 			if (ok == true) {
 				logger.info("bluetooth", `[SCAN] 硬恢复后扫描已启动,purpose=${purpose}`);
+				this.device.discovering = true;
+				this._lastScanStartedAt = Date.now();
 				return true;
 			}
 			this.markScanIdle();
@@ -620,6 +637,7 @@ export class DeviceConnection {
 	private markScanIdle(): void {
 		this._isSearching = false;
 		this._scanPurpose = "none";
+		this.device.discovering = false;
 		this.device.broadcast.markScanStopped();
 	}
 

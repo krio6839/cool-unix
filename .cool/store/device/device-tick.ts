@@ -56,12 +56,6 @@ export class DeviceTick {
 	private static readonly CONNECT_MIN_BEHIND_SEC = 300;
 
 	/**
-	 * 设备在场静默期：这么久没收到过绑定广播就认为设备不在场，此时连接只会白等一次超时。
-	 * 后台广播是常态可用的，所以「长时间收不到广播」是一个可信的不在场信号。
-	 */
-	private static readonly PRESENCE_SILENCE_MS = 5 * 60 * 1000;
-
-	/**
 	 * 事件读取的间隔：距上次发起事件读取满这么久，心跳就再投一次 `readEvent`。
 	 *
 	 * 广播 `eventSeq` 变化是正常路径，这个间隔只覆盖它漏掉的两条路：设备长时间不产生新事件
@@ -194,11 +188,10 @@ export class DeviceTick {
 		}
 		if (this.lastConnectCheckAt > 0 && now - this.lastConnectCheckAt < DeviceTick.CONNECT_INTERVAL_MS)
 			return;
-		const broadcastAgeMs = this.device.broadcast.getBroadcastAgeMs();
-		if (broadcastAgeMs >= DeviceTick.PRESENCE_SILENCE_MS) {
+		if (this.device.presence.canAttemptConnect() == false) {
 			this.logStall(
 				"absent",
-				`[BOOM-BASE] 基准停驻: B=${formatHistorySec(baseline)}, 落后=${behind}s, 但已 ${Math.round(broadcastAgeMs / 1000)}s 未收到广播，判定设备不在场，跳过连接`
+				`[BOOM-BASE] 基准停驻: B=${formatHistorySec(baseline)}, 落后=${behind}s, 但已 ${Math.round(this.device.broadcast.getBroadcastAgeMs() / 1000)}s 未收到广播，判定设备不在场，跳过连接`
 			);
 			return;
 		}

@@ -325,6 +325,7 @@ test("one tick reads the baseline once and classifies a single window", async (t
 	const tick = new r.DeviceTick({
 		boundDeviceId: "device",
 		broadcast: { getBroadcastAgeMs: () => 0 },
+		presence: { canAttemptConnect: () => true, isAbsent: () => false },
 		scheduler: { enqueueHistoryRepair() {}, requestFlush() {}, enqueueEventBackfill: () => false }
 	});
 	await tick.runTick("timer");
@@ -373,6 +374,11 @@ test("a stalled connection reason is logged at most once per connect interval", 
 	const tick = new r.DeviceTick({
 		boundDeviceId: "device",
 		broadcast: { getBroadcastAgeMs: () => 0 },
+		// presence 跟随 broadcast 的动态值：测试会在中途改 getBroadcastAgeMs 模拟离场。
+		presence: {
+			canAttemptConnect: () => tick.device.broadcast.getBroadcastAgeMs() < 60 * 1000,
+			isAbsent: () => tick.device.broadcast.getBroadcastAgeMs() >= 60 * 1000
+		},
 		scheduler: { enqueueHistoryRepair() {}, requestFlush() {}, enqueueEventBackfill: () => false }
 	});
 	const nowSec = Math.floor(Date.now() / 1000);
@@ -779,6 +785,7 @@ test("automatic repair continues after one planning/database failure", async (t)
 	const tick = new r.DeviceTick({ boundDeviceId: "device" });
 	const enqueued = [];
 	tick.device.broadcast = { getBroadcastAgeMs: () => 0 };
+	tick.device.presence = { canAttemptConnect: () => true, isAbsent: () => false };
 	tick.device.scheduler = {
 		enqueueHistoryRepair(reason) {
 			enqueued.push(reason);
@@ -2903,6 +2910,7 @@ test("the heartbeat reads events about once an hour", async (t) => {
 	const tick = new r.DeviceTick({
 		boundDeviceId: "AA:BB",
 		broadcast: { getBroadcastAgeMs: () => 0 },
+		presence: { canAttemptConnect: () => true, isAbsent: () => false },
 		scheduler: {
 			enqueueEventBackfill(deviceId, reason) {
 				calls.push({ deviceId, reason });
@@ -2927,6 +2935,7 @@ test("the heartbeat reads events about once an hour", async (t) => {
 	const unbound = new r.DeviceTick({
 		boundDeviceId: "",
 		broadcast: { getBroadcastAgeMs: () => 0 },
+		presence: { canAttemptConnect: () => true, isAbsent: () => false },
 		scheduler: { enqueueEventBackfill: () => false }
 	});
 	unbound.maybeBackfillEvents();

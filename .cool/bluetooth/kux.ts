@@ -105,6 +105,13 @@ export function closeAdapter(): Promise<boolean> {
 }
 
 // ====== 扫描 ======
+/**
+ * `startBluetoothDevicesDiscovery` 没有 timeout 参数，回调可能永不到达。
+ * 真机日志实测最长挂过 1 小时 47 分（2026-12-03 02:36 请求、04:23 才回调）。
+ * 不兜底会一直卡住：上层以为在扫、实际什么都没扫，设备回来也扫不到。
+ */
+const DISCOVERY_TIMEOUT_MS = 20000;
+
 export function startDiscovery(deviceId: string = ""): Promise<boolean> {
 	return new Promise((resolve) => {
 		logger.info(
@@ -112,18 +119,30 @@ export function startDiscovery(deviceId: string = ""): Promise<boolean> {
 			"[SCAN] startDiscovery 请求",
 			deviceId == "" ? "" : `deviceId=${deviceId}`
 		);
+		let settled = false;
+		const finish = (ok: boolean): void => {
+			if (settled == true) return;
+			settled = true;
+			resolve(ok);
+		};
+		const timer = setTimeout(() => {
+			logger.warn("bluetooth", `[SCAN] startDiscovery 超过 ${DISCOVERY_TIMEOUT_MS}ms 未返回，判定失败`);
+			finish(false);
+		}, DISCOVERY_TIMEOUT_MS);
 		kx.startBluetoothDevicesDiscovery({
 			deviceId,
 			allowDuplicatesKey: true,
 			powerLevel: "high",
 			success: (res: ApiCommonSuccessCallback) => {
+				clearTimeout(timer);
 				logger.info("bluetooth", "[SCAN] startDiscovery 成功");
-				resolve(true);
+				finish(true);
 			},
 			fail: (err: UniError) => {
+				clearTimeout(timer);
 				logger.warn("bluetooth", "[SCAN] startDiscovery 失败:", err);
 				const status = handleBluetoothError(err);
-				resolve(status);
+				finish(status);
 			}
 		} as StartBluetoothDevicesDiscoveryOptions);
 	});

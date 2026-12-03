@@ -8,7 +8,6 @@ import {
 	toRealtimeBroadcast
 } from "../../bluetooth";
 import type { RealtimeBroadcast } from "../../bluetooth";
-import { sleepTimeout } from "../../utils";
 import { realtime } from "../realtime";
 import { TARGET_DEVICE_NAME_PREFIX } from "./types/wear-location";
 import type { Device } from "./index";
@@ -27,19 +26,7 @@ const BROADCAST_TIME_SYNC_COOLDOWN_MS = 60 * 1000;
 const RECENT_GATT_TIME_SYNC_SUPPRESS_MS = 60 * 1000;
 const EVENT_SYNC_DEBOUNCE_MS = 30 * 1000;
 const STALE_BROADCAST_REPEAT_THRESHOLD = 3;
-const STALE_BROADCAST_SCAN_RESTART_COOLDOWN_MS = 20 * 1000;
 const BROADCAST_HARD_RECOVERY_RESTART_THRESHOLD = 3;
-const BROADCAST_HARD_RECOVERY_COOLDOWN_MS = 60 * 1000;
-const BOUND_BROADCAST_SCAN_NO_CALLBACK_MS = 12 * 1000;
-const BOUND_BROADCAST_SCAN_STALE_MS = 18 * 1000;
-/**
- * 「设备明确不在场」的静默门槛。超过这么久没收到绑定广播，就把无回调判定为设备离场，
- * 而不是扫描故障：设备摘走 / 没电是常态，重启或重建扫描栈既救不回广播，又会清空
- * 插件发现表、制造连接时的 10002。与 device-tick 的在场静默期同量级。
- */
-const BOUND_BROADCAST_ABSENCE_MS = 5 * 60 * 1000;
-/** 硬恢复的静默门槛：比在场判定短，设备刚消失时不急着重建扫描栈，真扫描故障仍能及时恢复。 */
-const BOUND_BROADCAST_HARD_RECOVERY_MAX_SILENCE_MS = 90 * 1000;
 const BROADCAST_RECOVERY_ERROR_TEXT =
 	"未收到设备广播，请确认设备在附近、电量充足且系统蓝牙权限正常";
 
@@ -47,7 +34,6 @@ export class DeviceBroadcast {
 	private device: Device;
 	private broadcastSeq: number = 0;
 	private boundBroadcastScanning: boolean = false;
-	private lastBoundBroadcastHandledAt: number = 0;
 	private lastAcceptedBoundBroadcastUtc: number = 0;
 	/**
 	 * 最近一次真正落库的设备秒。
@@ -66,7 +52,6 @@ export class DeviceBroadcast {
 	 * 时连接只会白等一次超时。
 	 */
 	private lastBroadcastSeenAt: number = 0;
-	private lastBoundScanCallbackAt: number = 0;
 	private lastBoundScanDebugAt: number = 0;
 	private lastTimeSyncAttemptAt: number = 0;
 	/**
@@ -93,12 +78,9 @@ export class DeviceBroadcast {
 	private lastBroadcastUtc: number = 0;
 	private lastBroadcastVHex: string = "";
 	private staleBroadcastRepeatCount: number = 0;
-	private lastBroadcastScanRestartAt: number = 0;
 	private consecutiveBroadcastRestartCount: number = 0;
-	private lastBroadcastHardRecoveryAt: number = 0;
 	private hardRecoveryPendingValidation: boolean = false;
 	private broadcastScanRestartBusy: boolean = false;
-	private boundBroadcastScanGeneration: number = 0;
 
 	constructor(device: Device) {
 		this.device = device;
@@ -124,17 +106,14 @@ export class DeviceBroadcast {
 
 	setBoundBroadcastScanning(scanning: boolean): void {
 		this.boundBroadcastScanning = scanning;
-		this.boundBroadcastScanGeneration = this.boundBroadcastScanGeneration + 1;
 		if (scanning == true) {
 			this.resetBoundScanWindow();
 			this.resetStaleBroadcastTracking();
-			this.watchBoundBroadcastScan(this.boundBroadcastScanGeneration);
 		}
 	}
 
 	markScanStopped(): void {
 		this.boundBroadcastScanning = false;
-		this.boundBroadcastScanGeneration = this.boundBroadcastScanGeneration + 1;
 		this.resetBoundScanWindow();
 		this.resetStaleBroadcastTracking();
 	}
@@ -159,7 +138,6 @@ export class DeviceBroadcast {
 		//#ifndef H5
 		if (this.device.boundDeviceId == "") return;
 		if (d.deviceId != this.device.boundDeviceId) return;
-		this.markBoundScanCallback();
 		const name = d.name ?? d.localName ?? "";
 		this.device.saveBoundDeviceName(name);
 		this.device.cacheFoundDevice(d, name);
@@ -187,7 +165,6 @@ export class DeviceBroadcast {
 	handleBoundDeviceList(devices: DeviceInfo[]): void {
 		//#ifndef H5
 		if (this.device.boundDeviceId == "") return;
-		this.markBoundScanCallback();
 		let bound: DeviceInfo | null = null;
 		for (let i = 0; i < devices.length; i++) {
 			const item = devices[i];
@@ -203,22 +180,6 @@ export class DeviceBroadcast {
 		//#endif
 	}
 
-	hasRecentBoundScanActivity(maxAgeMs: number): boolean {
-		const idleMs = this.getBoundScanIdleMs();
-		if (idleMs < 0) return false;
-		return idleMs < maxAgeMs;
-	}
-
-	getBoundScanIdleMs(): number {
-		if (this.boundBroadcastScanning == false) return -1;
-		const latestAt =
-			this.lastBoundScanCallbackAt > this.lastBoundBroadcastHandledAt
-				? this.lastBoundScanCallbackAt
-				: this.lastBoundBroadcastHandledAt;
-		if (latestAt <= 0) return -1;
-		return Date.now() - latestAt;
-	}
-
 	/**
 	 * 最近一次收到绑定广播距今多久（毫秒）。从未收到过返回 `-1`，表示「未知」。
 	 *
@@ -232,66 +193,9 @@ export class DeviceBroadcast {
 
 	/* ===== 绑定广播扫描监控 ===== */
 
-	private markBoundScanCallback(): void {
-		if (this.boundBroadcastScanning == false) return;
-		this.lastBoundScanCallbackAt = Date.now();
-	}
-
 	private resetBoundScanWindow(): void {
-		this.lastBoundBroadcastHandledAt = 0;
 		this.lastAcceptedBoundBroadcastUtc = 0;
-		this.lastBoundScanCallbackAt = 0;
 		this.lastBoundScanDebugAt = 0;
-	}
-
-	/**
-	 * 绑定广播是否已静默超过 `thresholdMs`。watcher 判设备离场、硬恢复判扫描故障
-	 * 共用这一个信号——都用 `lastBroadcastSeenAt`（不随扫描窗口重置），而非本次窗口的
-	 * 回调时间戳（重启就清零，永远得不出「已经静默很久」的结论）。
-	 *
-	 * `-1`（从未见过广播）恒 false：那是冷启动或扫描真没起来，交给原有逻辑处理。
-	 */
-	private isBroadcastSilentFor(thresholdMs: number): boolean {
-		return this.getBroadcastAgeMs() >= thresholdMs;
-	}
-
-	private watchBoundBroadcastScan(generation: number): void {
-		this.watchBoundBroadcastScanAsync(generation);
-	}
-
-	private async watchBoundBroadcastScanAsync(generation: number): Promise<void> {
-		await sleepTimeout(BOUND_BROADCAST_SCAN_NO_CALLBACK_MS);
-		if (this.boundBroadcastScanning == false) return;
-		if (generation != this.boundBroadcastScanGeneration) return;
-		const latestAt =
-			this.lastBoundScanCallbackAt > this.lastBoundBroadcastHandledAt
-				? this.lastBoundScanCallbackAt
-				: this.lastBoundBroadcastHandledAt;
-		// 设备离场是常态：静默过久时无回调/广播陈旧都属正常，重启只空耗并清空发现表。
-		// 提前到分支之前统一判断，比在每个恢复分支里各写一遍更不容易漏。
-		if (this.isBroadcastSilentFor(BOUND_BROADCAST_ABSENCE_MS) == true) {
-			this.watchBoundBroadcastScan(generation);
-			return;
-		}
-		const now = Date.now();
-		if (latestAt == 0) {
-			// 从头到尾一个回调都没有，但设备近期还在广播 → 扫描可能真没起来。
-			logger.warn(
-				"bluetooth",
-				`[BOOM-ADV] 绑定广播扫描 ${BOUND_BROADCAST_SCAN_NO_CALLBACK_MS}ms 内无任何回调，重启扫描`
-			);
-			this.restartBoundBroadcastScan("no scan callback");
-			return;
-		}
-		if (now - latestAt >= BOUND_BROADCAST_SCAN_STALE_MS) {
-			logger.warn(
-				"bluetooth",
-				`[BOOM-ADV] 绑定广播扫描 ${BOUND_BROADCAST_SCAN_STALE_MS}ms 未收到绑定设备回调，自动恢复广播`
-			);
-			this.restartBoundBroadcastScan("bound scan stale");
-			return;
-		}
-		this.watchBoundBroadcastScan(generation);
 	}
 
 	private logBoundScanMiss(devices: DeviceInfo[]): void {
@@ -422,8 +326,7 @@ export class DeviceBroadcast {
 		if (this.isBoundBroadcastRecord(ctx) == false) return false;
 		if (r.utc == this.lastAcceptedBoundBroadcastUtc) return true;
 		this.lastAcceptedBoundBroadcastUtc = r.utc;
-		this.lastBoundBroadcastHandledAt = Date.now();
-		this.lastBroadcastSeenAt = this.lastBoundBroadcastHandledAt;
+		this.lastBroadcastSeenAt = Date.now();
 		return false;
 	}
 
@@ -455,22 +358,9 @@ export class DeviceBroadcast {
 	}
 
 	private restartBoundBroadcastScan(reason: string): void {
-		const now = Date.now();
-		// 缓存包可能高频重复，保留冷却；扫描无回调/绑定设备无回调本身已有 12s/18s 监控间隔，不再节流，
-		// 否则第二轮恢复会被 20s 冷却吞掉，watcher 也不会继续挂上。
-		const shouldThrottle = reason == "stale packet";
-		if (
-			shouldThrottle == true &&
-			now - this.lastBroadcastScanRestartAt < STALE_BROADCAST_SCAN_RESTART_COOLDOWN_MS
-		) {
-			this.watchBoundBroadcastScan(this.boundBroadcastScanGeneration);
-			return;
-		}
 		if (this.broadcastScanRestartBusy == true) {
-			this.watchBoundBroadcastScan(this.boundBroadcastScanGeneration);
 			return;
 		}
-		this.lastBroadcastScanRestartAt = now;
 		this.broadcastScanRestartBusy = true;
 		this.restartBoundBroadcastScanAsync(reason);
 	}
@@ -489,10 +379,8 @@ export class DeviceBroadcast {
 
 	private shouldUseHardBroadcastRecovery(reason: string): boolean {
 		// 连续失败可能是「扫描真坏了」，也可能是「设备离场、周围没有 BLE 帧」。后者重建
-		// 扫描栈/实例/适配器纯属空耗，还会清空发现表制造 10002。用广播静默时长区分：
-		// 设备不久前还在广播却突然没帧 → 扫描故障，照旧硬恢复；已静默很久 → 设备离场，
-		// 不升级。门槛比 watcher 的在场判定短，让真正的扫描故障仍能及时重建。
-		if (this.isBroadcastSilentFor(BOUND_BROADCAST_HARD_RECOVERY_MAX_SILENCE_MS) == true) {
+		// 扫描栈/实例/适配器纯属空耗，还会清空发现表制造 10002。离场判定统一走 presence。
+		if (this.device.presence.isAbsent() == true) {
 			logger.warn(
 				"bluetooth",
 				"[BOOM-ADV] 广播已长时间静默，判定设备离场而非扫描故障，不做硬恢复"
@@ -510,16 +398,7 @@ export class DeviceBroadcast {
 			);
 			return false;
 		}
-		const now = Date.now();
-		if (now - this.lastBroadcastHardRecoveryAt < BROADCAST_HARD_RECOVERY_COOLDOWN_MS) {
-			logger.warn(
-				"bluetooth",
-				`[BOOM-ADV] 广播硬恢复冷却中，先轻量重启: count=${this.consecutiveBroadcastRestartCount}, reason=${reason}`
-			);
-			return false;
-		}
 		this.consecutiveBroadcastRestartCount = 0;
-		this.lastBroadcastHardRecoveryAt = now;
 		this.hardRecoveryPendingValidation = true;
 		logger.warn(
 			"bluetooth",

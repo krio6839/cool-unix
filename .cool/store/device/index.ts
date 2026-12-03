@@ -66,6 +66,7 @@ import { DeviceGattTaskLock } from "./gatt-lock";
 import { DeviceGattScheduler } from "./gatt-scheduler";
 import { DeviceProtocolProbe } from "./protocol-probe";
 import { DeviceHealth } from "./device-health";
+import { DevicePresence } from "./presence";
 
 /* 设备选择 actionSheet 调用参数（对象参数，UTS 不支持内联对象字面量类型） */
 export type ShowDevicePickerOptions = {
@@ -97,9 +98,9 @@ export class Device {
 	//#endif
 	//#ifdef H5
 	//@ts-ignore
-	currentDeviceId: string = "FA:CB:28:AE:E9:66";
+	currentDeviceId: string = "D8:94:C1:C6:6C:13";
 	//@ts-ignore
-	boundDeviceId: string = "FA:CB:28:AE:E9:66";
+	boundDeviceId: string = "D8:94:C1:C6:6C:13";
 	//#endif
 
 	/* ===== 设备初始化状态 ===== */
@@ -130,6 +131,7 @@ export class Device {
 	readonly history: DeviceHistoryReader;
 	readonly tick: DeviceTick;
 	readonly broadcast: DeviceBroadcast;
+	readonly presence: DevicePresence;
 	readonly scheduler: DeviceGattScheduler;
 	readonly protocolProbe: DeviceProtocolProbe;
 	readonly health: DeviceHealth;
@@ -153,6 +155,7 @@ export class Device {
 		this.history = new DeviceHistoryReader(this);
 		this.tick = new DeviceTick(this);
 		this.broadcast = new DeviceBroadcast(this);
+		this.presence = new DevicePresence(this);
 		this.scheduler = new DeviceGattScheduler(this);
 
 		this.connection.onBluetoothAdapterStateChange();
