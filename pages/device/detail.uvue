@@ -165,6 +165,8 @@ function openTest() {
 }
 
 async function applyWearLocation(loc: WearLocation) {
+	// 先本地立即生效，设备确认失败再回滚
+	wearLocation.value = loc;
 	const ok = await deviceStore.biometric.setWearLocation(loc);
 	if (ok == true) {
 		ui.showToast({ message: t("已切换至") + t(getWearLocationLabel(loc)), type: "success" });

@@ -850,7 +850,7 @@ export class DeviceConnection {
 			this.device.biometric.markConnected();
 			this.device.touchState();
 			//#ifndef H5
-			// 配对页选的位置在设备未连接时只能暂存，连上后补发一次；不 await，不阻塞初始化收尾。
+			// 补发配对页暂存的位置；生物识别读取由 device-tick 统一入队
 			this.device.biometric.flushPending();
 			//#endif
 		} catch (e) {

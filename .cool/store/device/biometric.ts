@@ -92,8 +92,6 @@ export function validateBiometric(info: VitalBiometric): BiometricValidation {
 
 const RESPONSE_TIMEOUT_MS = 2500;
 const POLL_INTERVAL_MS = 150;
-/** 0x35 写回包等待：固件有时回、有时不回，短等一下就转读回核对 */
-const WRITE_CONFIRM_TIMEOUT_MS = 800;
 
 export function sameBiometric(a: VitalBiometric | null, b: VitalBiometric): boolean {
 	if (a == null) return false;
@@ -248,27 +246,30 @@ export class DeviceBiometric {
 		return null;
 	}
 
-	/** 0x35 整包写。返回设备确认后的结构；未确认返回 null。 */
+	/** 0x35 整包写。设备收到后会挂起数秒，发送成功即返回请求结构。 */
 	async write(info: VitalBiometric): Promise<VitalBiometric | null> {
 		//#ifndef H5
 		const ok = await this.device.scheduler.runManualGattTask(
 			"biometric:write",
 			async (): Promise<boolean> => {
-				const confirmed = await this.writeOnce(info);
-				return confirmed != null;
+				const written = await this.writeOnce(info);
+				return written != null;
 			}
 		);
 		if (ok == false) return null;
-		return this.info.value;
+		return info;
 		//#endif
 		return null;
 	}
 
-	/** 只改佩戴位置：读回整包 → 改 ppgPosition → 整包写回。 */
+	/** 只改佩戴位置：先乐观更新 UI，再读回整包 → 改 ppgPosition → 整包写回；失败回滚。 */
 	async setWearLocation(location: WearLocation): Promise<boolean> {
 		if (isValidWearLocation(location) == false) return false;
 		//#ifndef H5
-		return this.device.scheduler.runManualGattTask(
+		const previous = this.currentWearLocation;
+		// 先让 UI 立即变化；设备确认失败再回滚到设置前的值
+		this.cache(location);
+		const ok = await this.device.scheduler.runManualGattTask(
 			"wear-location:set",
 			async (): Promise<boolean> => {
 				// 0x35 整包覆盖，必须拿到完整结构；同一次连接内复用最近一次响应即可。
@@ -283,18 +284,12 @@ export class DeviceBiometric {
 					ppgPosition: location,
 					bhr: base.bhr
 				};
-				const beforeSeq = this.infoSeq.value;
-				const sentAt = Date.now();
 				const sent = await this.device.protocol.setBiometric(req);
 				if (sent == false) return false;
-				// 固件回包不稳定：先短等写回包，没回再读回核对。
-				// 只读回的话，写回包已确认、但读回偶发无响应时会被误判失败。
-				// 写回包只要 ppgPosition 对上就算成功，不要求其它字段全等（设备可能归一化）
-				const confirmed = await this.waitResponse(beforeSeq, sentAt, null, WRITE_CONFIRM_TIMEOUT_MS);
-				if (confirmed == null || confirmed.ppgPosition != location) {
-					const readback = await this.readOnce();
-					if (readback == null || readback.ppgPosition != location) return false;
-				}
+				// 设备收到 0x35 后会整段阻塞数秒：实测期间 0x36 不回、write 回调也延迟 5s。
+				// 等回包/读回只会把「已写入」误判成失败，GATT 发送成功即视为成功；
+				// 本地是乐观值，下次读取（详情页 / 连接初始化）会自然纠正。
+				return true;
 				// 写回包或读回响应都会走 event-handler → applyInfo，本地位置已同步
 				// 只清掉本次写成功的那条暂存；期间用户又选了新值就留着，别把新选择顶掉。
 				const pendingNow = this.pendingWearLocation;
@@ -304,6 +299,11 @@ export class DeviceBiometric {
 				return true;
 			}
 		);
+		if (ok == false) {
+			// 设备没确认：回滚到设置前的值，别留「界面已改、设备没改」
+			this.cache(previous);
+		}
+		return ok;
 		//#endif
 		this.cache(location);
 		return false;
@@ -378,18 +378,17 @@ export class DeviceBiometric {
 		const sentAt = Date.now();
 		const sent = await this.device.protocol.readBiometric();
 		if (sent == false) return null;
-		return this.waitResponse(beforeSeq, sentAt, null, RESPONSE_TIMEOUT_MS);
+		return this.waitResponse(beforeSeq, sentAt, null);
 		//#endif
 		return null;
 	}
 
 	private async writeOnce(info: VitalBiometric): Promise<VitalBiometric | null> {
 		//#ifndef H5
-		const beforeSeq = this.infoSeq.value;
-		const sentAt = Date.now();
+		// 设备收到 0x35 后会挂起数秒（0x36 不回、write 回调延迟），不等回包
 		const sent = await this.device.protocol.setBiometric(info);
 		if (sent == false) return null;
-		return this.waitResponse(beforeSeq, sentAt, info, RESPONSE_TIMEOUT_MS);
+		return info;
 		//#endif
 		return null;
 	}
@@ -397,9 +396,8 @@ export class DeviceBiometric {
 	private async waitResponse(
 		beforeSeq: number,
 		sentAt: number,
-		expected: VitalBiometric | null,
-		timeoutMs: number
+		expected: VitalBiometric | null
 	): Promise<VitalBiometric | null> {
-		return waitBiometricResponse(this.device, beforeSeq, sentAt, expected, timeoutMs);
+		return waitBiometricResponse(this.device, beforeSeq, sentAt, expected, RESPONSE_TIMEOUT_MS);
 	}
 }

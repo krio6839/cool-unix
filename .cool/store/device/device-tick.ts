@@ -154,6 +154,8 @@ export class DeviceTick {
 			await bluetoothUploader.uploadData();
 			// 兜底排在连接闸门之前：它不吃三道闸门，而且和闸门放行的补录任务会合并进同一次连接。
 			this.maybeBackfillEvents();
+			// 生物识别只在本地没有完整结构时读一次，和事件读取一样自己入队。
+			this.maybeReadBiometric();
 			await this.maybeConnect(nowSec, baseline);
 		} catch (e) {
 			this.lastError.value = `${e}`;
@@ -203,6 +205,19 @@ export class DeviceTick {
 		);
 		this.device.scheduler.enqueueHistoryRepair("timer");
 		this.device.scheduler.requestFlush("timer");
+	}
+
+	/**
+	 * 生物识别读取：本地没有完整结构时（启动后首次）投一次 0x36。
+	 *
+	 * 和事件读取一样不吃连接闸门——它只在 `biometric.info == null` 时触发，
+	 * 目的是让页面首屏直接有设备值，不是周期性同步。
+	 */
+	private maybeReadBiometric(): void {
+		if (this.device.biometric.info.value != null) return;
+		if (this.device.boundDeviceId == "") return;
+		this.device.biometric.read();
+		logger.info("bluetooth", "[BOOM-TICK] 已入队生物识别读取");
 	}
 
 	/**
