@@ -2,6 +2,35 @@
 
 本文档说明当前 App 对 BOOM 新设备的蓝牙运行策略，方便对照日志排查。
 
+## 0. 2026-12-04 变更摘要
+
+### 插件层（kux-bluetooth，改动需重打自定义基座）
+
+| 编号 | 改动 | 效果 |
+| --- | --- | --- |
+| P1 | `getBLEDeviceServices` 等待 `onServicesDiscovered`，最多 5s | 首次取服务不再必失败 |
+| P2 | `startDiscovery` 保留已发现设备表（只清报告列表） | 重启扫描后可直接连接，不再 10002 |
+| P3 | `openBluetoothAdapter` / `closeBluetoothAdapter` 重置 `scanning` | 蓝牙重开后 `startDiscovery` 不再 10008 |
+| P4 | 新增 Kotlin `BoomAdapterStateReceiver` 监听 `ACTION_STATE_CHANGED` | 系统关蓝牙立即回调 `available=false` |
+
+iOS：P1 / P3 同步；P2 iOS 本来就不清发现表。
+
+### App 层
+
+- 删除适配器 3 秒轮询，改依赖 P4 原生回调
+- 删除服务发现 800ms 预等待 + 5 次递增重试，改单次 `getServices`
+- 删除 `startDiscovery` 失败后 500ms 重试，失败直接硬恢复
+- 删除 `_isSearching` 和 `broadcast.boundBroadcastScanning` 两个影子状态，扫描状态只认 `state.scanPurpose`
+- 扫描逻辑拆到 `scan.ts`；日志格式化拆到 `history-log.ts`；`connection.ts` 只留连接生命周期
+
+### 日志变化
+
+事件读取不再打解析前的 `0x3C V解析` / `0x3D V分段` 原始 hex，只保留汇总行 + 解析后明细。
+
+### 0x3A 无响应是正常空窗口
+
+设备没有历史数据时不回 0x3A，补录 8s 超时属于正常情况，不是链路故障。判据：同一连接里探活 0x34 正常、事件 0x3C/0x3D 正常，就说明通道没问题。
+
 ## 1. 总体原则
 
 - 已绑定设备默认使用广播模式，不主动保持 GATT 连接。
@@ -20,7 +49,7 @@
 App 启动后，如果已有绑定设备：
 
 1. 初始化蓝牙适配器。
-2. 以 `needLocation: true`、`accessBackgroundLocation: false` 初始化 `kux-bluetooth`，并启动绑定设备广播扫描。
+2. 以 `needLocation: true`、`accessBackgroundLocation: false` 初始化 `kux-bluetooth`，并启动绑定设备广播扫描。扫描入口统一在 `scan.ts`（`startBoundBroadcastScan` / `maintainBoundBroadcastScan`），状态只认 `state.scanPurpose`。
 3. 从 `broadcast_data` 最近一条**广播行**（`received_at > 0`）恢复 `eventSeq`，避免首次广播误判为新事件。
 4. 启动基准时间心跳（`device-tick.ts` 的 `tick.start()`），首次 tick 立刻判定，此后每 60 秒一次；事件读取由心跳保证「至少每小时一次」，**首次 tick 立即读一次**，之后每满一小时投一次。
 5. `App.uvue` 启动 Android 保活服务（`startKeepAliveService()`）；保活只维护扫描和上传兜底，不发 GATT 命令。
@@ -354,6 +383,8 @@ PPI上传失败，保留未上传数据
 
 GATT 会话期间必须停止广播扫描，这段时间的秒级数据不会通过 0x50 进来。**每一次连接都必然制造未记账的秒。**
 
+连接建立后的初始化：插件 `getBLEDeviceServices` 会等待 `onServicesDiscovered`（最多 5s），App 侧不再做 800ms 预等待和 5 次递增重试；失败就是真失败，不再用重试掩盖。
+
 **这一节没有特殊机制：连接就做连接自己的事（校时 / 事件 / 补录），做完断开。它期间掐掉广播留下的秒，和丢包留下的秒完全一样——由下一次连接按同一段窗口补掉。**
 
 连接不再设时长上限：一次 flush 需要读多久就读多久，补到完成再断开。原来「120 秒必须断开把通道还给广播」的约束取消了。
@@ -670,6 +701,7 @@ stableCeiling(nowSec) = nowSec - HISTORY_MINUTE_SETTLE_SEC   -- 记账、分类�
 - 稳定边界就是 8.6 的 `stableCeiling`（当前时刻减 10 秒），**不再有第二个页面记账专用余量**。更新的秒先等它稳定，下一轮再判。
 - 时间有效、分钟数合法且分钟摘要完整的零秒列表页（`vitalData.length == 0`），按声明的 `n` 分钟记账；全 `FF` 页只说明对应页面没有有效秒，同样记账。
 - 终止标记、超时和发送失败都不能用作区间覆盖证明。
+- **0x3A 完全无响应、但同一连接里探活 0x34 和事件 0x3C/0x3D 正常时，优先按「设备没有这段数据」处理**：补录 8s 超时、`B` 原地不动，等下一次连接再试。这不等于把超时当成「设备确认无数据」——`B` 不动就是不动，只是不必按链路故障去排查。
 - `B` 表示设备读取完成或本地数据达标，不表示云端上传完成。待上传由 `broadcast_data.uploaded` 单独记录。
 - `B` 的推进也不制造 `broadcast_data` 行，更不等于本地 PPI 完整。它只表示「此绑定下这一秒已有归属」，因此只用来避免重复补读。
 - 早于本地 30 天保留窗口的时间不参与分类、不展示为待补、不创建 GATT 任务，也不会被保留期清理逻辑重新拉起。
