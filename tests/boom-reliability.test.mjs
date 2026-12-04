@@ -267,7 +267,7 @@ test("one tick does classification and upload in a fixed order", async (t) => {
 		values.push(`('${second}',${second},0,0,0,0,0)`);
 	r.db.exec(`INSERT INTO broadcast_data (id,timestamp,hr,spo2,ppi,activity,uploaded) VALUES ${values.join(",")}`);
 
-	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} } });
+	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} } });
 	const baseline = (await r.load(".cool/bluetooth/history/baseline.ts")).historyBaseline;
 	tick.device.scheduler = {
 		enqueueHistoryRepair() {
@@ -324,7 +324,7 @@ test("one tick reads the baseline once and classifies a single window", async (t
 	};
 	const tick = new r.DeviceTick({
 		boundDeviceId: "device",
-		biometric: { info: { value: null }, read() {} },
+		biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} },
 		broadcast: { getBroadcastAgeMs: () => 0 },
 		presence: { canAttemptConnect: () => true, isAbsent: () => false },
 		scheduler: { enqueueHistoryRepair() {}, requestFlush() {}, enqueueEventBackfill: () => false }
@@ -352,7 +352,7 @@ test("poke is rate-limited to one tick per minute and never re-enters", async (t
 		concurrent--;
 		return realClassify(nowSec);
 	};
-	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} } });
+	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} } });
 	// 一轮 tick 必然以 classify 开头，所以它的调用次数就是 tick 的轮数。
 	tick.poke("broadcast");
 	tick.poke("broadcast");
@@ -374,7 +374,7 @@ test("a stalled connection reason is logged at most once per connect interval", 
 	const r = await createRuntime(t);
 	const tick = new r.DeviceTick({
 		boundDeviceId: "device",
-		biometric: { info: { value: null }, read() {} },
+		biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} },
 		broadcast: { getBroadcastAgeMs: () => 0 },
 		// presence 跟随 broadcast 的动态值：测试会在中途改 getBroadcastAgeMs 模拟离场。
 		presence: {
@@ -784,7 +784,7 @@ test("automatic repair continues after one planning/database failure", async (t)
 	const r = await createRuntime(t);
 	const now = Math.floor(Date.now() / 1000);
 	r.db.exec(`INSERT OR REPLACE INTO vital_sync_state (id,baseline_sec) VALUES (1,${now - 600})`);
-	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} } });
+	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} } });
 	const enqueued = [];
 	tick.device.broadcast = { getBroadcastAgeMs: () => 0 };
 	tick.device.presence = { canAttemptConnect: () => true, isAbsent: () => false };
@@ -1116,7 +1116,7 @@ test("database scan failure does not plan a fabricated empty-history repair", as
 	const r = await createRuntime(t);
 	r.queryFailure = true;
 	// 一轮心跳里数据库读失败就整轮抛出，不能被当成「没有待补」悄悄过去。
-	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} } });
+	const tick = new r.DeviceTick({ boundDeviceId: "device", biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} } });
 	await tick.runTick("timer");
 	assert.equal(tick.lastError.value == "", false);
 });
@@ -2911,7 +2911,7 @@ test("the heartbeat reads events about once an hour", async (t) => {
 	const calls = [];
 	const tick = new r.DeviceTick({
 		boundDeviceId: "AA:BB",
-		biometric: { info: { value: null }, read() {} },
+		biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} },
 		broadcast: { getBroadcastAgeMs: () => 0 },
 		presence: { canAttemptConnect: () => true, isAbsent: () => false },
 		scheduler: {
@@ -2937,7 +2937,7 @@ test("the heartbeat reads events about once an hour", async (t) => {
 	// 没绑定设备时不投。
 	const unbound = new r.DeviceTick({
 		boundDeviceId: "",
-		biometric: { info: { value: null }, read() {} },
+		biometric: { info: { value: null }, read() {} }, profile: { readInfo() {} },
 		broadcast: { getBroadcastAgeMs: () => 0 },
 		presence: { canAttemptConnect: () => true, isAbsent: () => false },
 		scheduler: { enqueueEventBackfill: () => false }

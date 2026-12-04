@@ -156,6 +156,8 @@ export class DeviceTick {
 			this.maybeBackfillEvents();
 			// 生物识别只在本地没有完整结构时读一次，和事件读取一样自己入队。
 			this.maybeReadBiometric();
+			// 固件版本 / 设备编号同理：本地缺值才读。
+			this.maybeReadDeviceInfo();
 			await this.maybeConnect(nowSec, baseline);
 		} catch (e) {
 			this.lastError.value = `${e}`;
@@ -218,6 +220,12 @@ export class DeviceTick {
 		if (this.device.boundDeviceId == "") return;
 		this.device.biometric.read();
 		logger.info("bluetooth", "[BOOM-TICK] 已入队生物识别读取");
+	}
+
+	/** 固件版本 / 设备编号：本地缺值时读一次，读到就缓存。 */
+	private maybeReadDeviceInfo(): void {
+		if (this.device.boundDeviceId == "") return;
+		this.device.profile.readInfo();
 	}
 
 	/**

@@ -10,3 +10,5 @@ export const TARGET_DEVICE_NAME_PREFIX = "BOOM-";
 
 export const KEY_BOUND_DEVICE_ID = "bound_device_id";
 export const KEY_BOUND_DEVICE_NAME = "bound_device_name";
+export const KEY_DEVICE_FIRMWARE = "device_firmware_version";
+export const KEY_DEVICE_NUMBER = "device_number";

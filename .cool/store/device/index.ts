@@ -51,6 +51,7 @@ export { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { RealtimeBroadcast } from "../../bluetooth";
 import { DeviceBiometric } from "./biometric";
 import { DeviceState } from "./state";
+import { DeviceProfile } from "./profile";
 import { DeviceConnection } from "./connection";
 import { DeviceProtocol } from "./protocol";
 import { EventHandler } from "./event-handler";
@@ -118,6 +119,8 @@ export class Device {
 	readonly biometric: DeviceBiometric;
 	/** H5 下也存在：首页在线状态需要 */
 	readonly presence: DevicePresence;
+	/** 设备档案：固件版本 / 设备编号 */
+	readonly profile: DeviceProfile;
 	//#ifndef H5
 	readonly connection: DeviceConnection;
 	readonly protocol: DeviceProtocol;
@@ -140,6 +143,7 @@ export class Device {
 		this.state = new DeviceState(this);
 		this.biometric = new DeviceBiometric(this);
 		this.presence = new DevicePresence(this);
+		this.profile = new DeviceProfile(this);
 		this.loadSavedData();
 
 		//#ifndef H5
@@ -182,9 +186,10 @@ export class Device {
 		return this.gattLock.getName();
 	}
 
-	/** 启动时从 storage 恢复佩戴位置 + 绑定设备 ID */
+	/** 启动时从 storage 恢复佩戴位置 + 设备档案 + 绑定设备 ID */
 	loadSavedData(): void {
 		this.biometric.loadSaved();
+		this.profile.loadSaved();
 
 		const id = storage.get(KEY_BOUND_DEVICE_ID) as string | null;
 		if (this.boundDeviceId == "" && id != null && id != "") {
@@ -421,6 +426,7 @@ export class Device {
 		this.connection._resetConnectionState();
 		//#endif
 		this.clearBoundDevice();
+		this.profile.clear();
 		this.realtime.value = null;
 		this.state.clearError();
 	}

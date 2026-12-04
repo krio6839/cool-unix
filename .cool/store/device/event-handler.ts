@@ -20,11 +20,7 @@ import {
 	parseDeviceControlResult,
 	DataIdentifierReassembler
 } from "../../bluetooth";
-import type {
-	DeviceControlResult,
-	FirmwareVersion,
-	VibrationResult
-} from "../../bluetooth";
+import type { DeviceControlResult, VibrationResult } from "../../bluetooth";
 
 //#ifndef H5
 import { onCharacteristicValueChange } from "../../bluetooth/kux";
@@ -50,9 +46,6 @@ export class EventHandler {
 	/* ===== 响应字段（按 T 码分派，ref 响应式）===== */
 
 	/** 0x30 读固件版本响应 */
-	firmwareVersion = ref<FirmwareVersion | null>(null);
-	/** 0x31/0x32 设备编号（ASCII） */
-	deviceNumber = ref<string>("");
 	/** 0x33/0x34 BOOM UTC 时戳（秒） */
 	boomTimestamp = ref<number>(0);
 	/** 0x33/0x34 时戳响应序号（用于连接初始化等待 0x34 回包） */
@@ -223,13 +216,15 @@ export class EventHandler {
 		// 按 T 码分派到对应字段
 		switch (f.t) {
 			case BOOM_CMD.READ_FIRMWARE_VERSION:
-				this.firmwareVersion.value = parseFirmwareVersion(f.v);
-				logger.info("bluetooth", "[BOOM] 固件版本:", this.firmwareVersion.value);
+				const firmware = parseFirmwareVersion(f.v);
+				this.device.profile.applyFirmware(firmware);
+				logger.info("bluetooth", "[BOOM] 固件版本:", firmware);
 				break;
 			case BOOM_CMD.SET_DEVICE_NUMBER:
 			case BOOM_CMD.READ_DEVICE_NUMBER:
-				this.deviceNumber.value = parseDeviceNumber(f.v);
-				logger.info("bluetooth", "[BOOM] 设备编号:", this.deviceNumber.value);
+				const number = parseDeviceNumber(f.v);
+				this.device.profile.applyDeviceNumber(number);
+				logger.info("bluetooth", "[BOOM] 设备编号:", number);
 				break;
 			case BOOM_CMD.SET_BOOM_TIMESTAMP:
 			case BOOM_CMD.READ_BOOM_TIMESTAMP:

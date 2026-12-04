@@ -568,7 +568,7 @@ function formatBiometric(b: VitalBiometric): string {
 }
 
 const fwText = computed<string>(() => {
-	const f = deviceStore.event.firmwareVersion.value;
+	const f = deviceStore.profile.firmwareVersion.value;
 	if (f == null) return "-";
 	return `${f.major}.${f.minor}.${f.revision}`;
 });
@@ -580,7 +580,7 @@ const bioText = computed<string>(() => {
 });
 
 const deviceNumberText = computed<string>(() => {
-	const value = deviceStore.event.deviceNumber.value;
+	const value = deviceStore.profile.deviceNumber.value;
 	return value == "" ? "-" : value;
 });
 
@@ -1372,7 +1372,7 @@ async function testReadFirmware(): Promise<void> {
 	await runQueuedGattCommand(cmd, async (): Promise<boolean> => {
 		ui.showToast({ message: t("0x30 发送..."), type: "warn" });
 		const ok = await deviceStore.protocol.readFirmwareVersion();
-		const f = deviceStore.event.firmwareVersion.value;
+		const f = deviceStore.profile.firmwareVersion.value;
 		if (ok && f != null) {
 			setCommandResponse(cmd, `${f.major}.${f.minor}.${f.revision}`);
 		} else {
@@ -1388,7 +1388,7 @@ async function testReadDeviceNumber(): Promise<void> {
 	await runQueuedGattCommand(cmd, async (): Promise<boolean> => {
 		ui.showToast({ message: t("0x32 发送..."), type: "warn" });
 		const ok = await deviceStore.protocol.readDeviceNumber();
-		const num = deviceStore.event.deviceNumber.value;
+		const num = deviceStore.profile.deviceNumber.value;
 		if (ok && num != "") {
 			setCommandResponse(cmd, num);
 		} else {
