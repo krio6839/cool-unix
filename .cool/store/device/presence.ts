@@ -1,3 +1,4 @@
+/** 在场判定：基于广播/连接时间判断设备是否在附近。 */
 import { t } from "../../locale";
 import type { Device } from "./index";
 
@@ -16,15 +17,10 @@ export type DeviceOnlineInfo = {
 };
 
 /**
- * 设备在场判定：把「设备还在不在场」这一个问题收敛到一处。
+ * 设备在场判定。
  *
- * 之前这套判定散在三个文件、六组常量里，且互相矛盾——`broadcast.ts` 有一个 12 秒
- * 轮询的 watcher 在判离场，`connection.ts` 的 `maintainBoundBroadcastScan` 却只看
- * 「70 秒内有没有扫描回调」，而绑定扫描是按 deviceId 过滤的，收不到回调根本区分不了
- * 「扫描坏了」和「设备不在场」。于是设备一离场就无限重启扫描、清空插件发现表，
- * 让设备回来后的首次连接直接 10002（见 20261203 取证报告）。
- *
- * 现在只在场判定留在这里；扫描健康改为看系统自己报的 `discovering`，不再靠猜回调。
+ * 只回答「设备还在不在场」；扫描健康看系统报的 discovering，不靠扫描回调猜
+ * （按 deviceId 过滤的扫描收不到回调，区分不了扫描坏了和设备离场）。
  */
 export class DevicePresence {
 	/**

@@ -1,3 +1,4 @@
+/** 设备档案：固件版本 / 设备编号，读一次后持久化。 */
 import { ref } from "vue";
 import { sleepTimeout, storage } from "../../utils";
 import { logger } from "../../service/logger";

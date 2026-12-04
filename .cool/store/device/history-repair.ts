@@ -1,15 +1,10 @@
 /**
- * 补数据：一次连接内把 `[B, stableCeiling)` 这一段顺序读完。
+ * 补数据：一次连接内顺序读完 [B, stableCeiling)。
  *
- * 为什么是「一整段」而不是「先算区间再逐段读」：设备在 `direction=1` 下会跳过没记录的
- * 时间、直接给下一段有数据的页，所以从 `B` 一路向前读下来就是完整的补录。
+ * 设备 direction=1 会跳过没记录的区间，一路向前读就是完整补录。
+ * 「设备不回」永远算失败，不折算成「没有数据」；失败让 B 停在读到的位置，下次接着读。
  *
- * 读取只回答一个问题——设备到底有没有这一段：有就给页，没有就跳过。所以**「设备不回」
- * 永远只是失败**，不会被折算成「设备没有这段数据」；那等于替设备下结论，会平白丢掉一段
- * 可能真实存在的数据。失败就让 `B` 停在读到的位置，下一次连接从这里接着读。
- *
- * 这里**不 import `Device`**：只依赖一个「能按一段时间顺序读」的 reader，所以它可以配一个
- * 假 reader 独立测试。连接由调用方（gatt-scheduler）负责，本文件不碰。
+ * 不 import Device：只依赖 RangeReader，可配假 reader 独立测试。
  */
 import { historyBaseline, formatHistorySec } from "../../bluetooth/history/baseline";
 import { logger } from "../../service/logger";

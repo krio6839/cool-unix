@@ -1,3 +1,4 @@
+/** GATT 任务队列：优先级、连接模式切换、补录编排。 */
 import { EVENT_QUERY_TYPE_ALL } from "../../bluetooth";
 import { sleepTimeout } from "../../utils";
 import { repairFromBaseline } from "./history-repair";
@@ -11,6 +12,7 @@ import type {
 } from "./types/gatt-types";
 import { logger } from "../../service/logger";
 import { BROADCAST_TIME_DRIFT_SEC } from "./broadcast";
+import { formatEventAutoBrief } from "./history-log";
 import type { ProtocolProbeResult } from "./protocol-probe";
 
 const EVENT_SYNC_MAX_COUNT = 10;
@@ -514,7 +516,7 @@ export class DeviceGattScheduler {
 		if (result.items.length > 0) {
 			logger.info(
 				"bluetooth",
-				`[BOOM-EVENT] 新事件解析结果:\n${this.device.history.formatEventAutoBrief(result.items, 20)}`
+				`[BOOM-EVENT] 新事件解析结果:\n${formatEventAutoBrief(result.items, 20)}`
 			);
 		}
 		// 读事件期间停广播留下的缺秒不在这里补：它和其他未记账的秒一样，由下一次连接

@@ -1,3 +1,4 @@
+/** 设备健康快照：RSSI / 成功率 / 最近错误。 */
 import { ref } from "vue";
 import { storage } from "../../utils/storage";
 

@@ -1,3 +1,4 @@
+/** 设备状态机：phase / scanPurpose / error / available。 */
 import { ref } from "vue";
 import { logger } from "../../service/logger";
 import type { Device } from "./index";

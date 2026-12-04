@@ -1,3 +1,4 @@
+/** 生物识别：读写 0x35/0x36，持久化佩戴位置。 */
 import { ref } from "vue";
 import { sleepTimeout, storage } from "../../utils";
 import { t } from "../../locale";

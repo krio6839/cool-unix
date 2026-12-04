@@ -238,6 +238,11 @@ import type {
 import { useUi } from "@/uni_modules/cool-ui";
 import { validateBiometric, waitBiometricResponse } from "@/.cool/store/device";
 import type { VitalAutoReadResult } from "@/.cool/store/device/history-reader";
+import {
+	formatEventAutoBrief,
+	formatEventAutoDetail,
+	formatVitalAutoDetail
+} from "@/.cool/store/device/history-log";
 import { buildVitalHistoryCsv } from "@/.cool/bluetooth/history/export";
 import { historyBaseline } from "@/.cool/bluetooth/history/baseline";
 import { saveCsvToDownloads } from "@/uni_modules/boom-csv-saver";
@@ -978,7 +983,7 @@ async function runManualHistoryRead(
 			}
 		});
 		vitalHistoryExportResponses.value = result.responses;
-		vitalAutoDetail.value = deviceStore.history.formatVitalAutoDetail(result.responses);
+		vitalAutoDetail.value = formatVitalAutoDetail(result.responses);
 		let parsedSeconds = 0;
 		for (let i = 0; i < result.responses.length; i++)
 			parsedSeconds += result.responses[i].vitalData.length;
@@ -1281,7 +1286,7 @@ async function submitForm(): Promise<void> {
 					}
 				});
 				eventAutoReading.value = false;
-				eventAutoDetail.value = deviceStore.history.formatEventAutoDetail(result.items);
+				eventAutoDetail.value = formatEventAutoDetail(result.items);
 				let sleepSaveText = "";
 				if (result.savedSleepRecords > 0) {
 					sleepSaveText = `, ${t("睡眠保存")} ${result.savedSleepRecords}`;
@@ -1572,7 +1577,7 @@ const eventCountText = computed<string>(() => {
 });
 
 const eventItemsText = computed<string>(() => {
-	return deviceStore.history.formatEventAutoBrief(deviceStore.history.eventDataList.value, 10);
+	return formatEventAutoBrief(deviceStore.history.eventDataList.value, 10);
 });
 
 const hasEventData = computed<boolean>(() => {

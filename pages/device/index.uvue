@@ -158,7 +158,7 @@ async function enterPairingMode() {
 			await deviceStore.connection.initBluetooth();
 		}
 		if (deviceStore.boundDeviceId == "") {
-			await deviceStore.connection.startPairingScan();
+			await deviceStore.scan.startPairingScan();
 		} else {
 			await deviceStore.connection.switchToBroadcastMode();
 		}

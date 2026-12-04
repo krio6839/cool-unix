@@ -1,15 +1,8 @@
 /**
- * 设备主类（新 BOOM 协议精简版）
+ * 设备主类：组合子管理器 + 通用状态 + 薄逻辑。
  *
- * 字段分组：
- * - 基本状态: state（phase / error / available / discovering / scanPurpose）
- * - 设备信息: currentDeviceName / devices / currentDeviceId / boundDeviceId
- * - 设备初始化: isDeviceInitialized
- * - 0x50 实时数据: realtime
- * - 子管理器: biometric / connection / protocol / event
- * - 共享 actionSheet: actionSheetRef
- *
- * 不再有旧协议的 heartRate / bloodOxygen / battery / ppi / dataReadyStatus / rtcTime / sleepData 等字段。
+ * 子管理器：state / biometric / presence / profile / connection / scan / protocol /
+ * event / history / tick / broadcast / scheduler。
  */
 
 import { ref } from "vue";
@@ -53,6 +46,7 @@ import { DeviceBiometric } from "./biometric";
 import { DeviceState } from "./state";
 import { DeviceProfile } from "./profile";
 import { DeviceConnection } from "./connection";
+import { DeviceScan } from "./scan";
 import { DeviceProtocol } from "./protocol";
 import { EventHandler } from "./event-handler";
 import { DeviceHistoryReader } from "./history-reader";
@@ -123,6 +117,7 @@ export class Device {
 	readonly profile: DeviceProfile;
 	//#ifndef H5
 	readonly connection: DeviceConnection;
+	readonly scan: DeviceScan;
 	readonly protocol: DeviceProtocol;
 	readonly event: EventHandler;
 	readonly history: DeviceHistoryReader;
@@ -148,6 +143,7 @@ export class Device {
 
 		//#ifndef H5
 		this.connection = new DeviceConnection(this);
+		this.scan = new DeviceScan(this);
 		this.protocol = new DeviceProtocol(this);
 		this.event = new EventHandler(this);
 		this.protocolProbe = new DeviceProtocolProbe(this);
@@ -370,7 +366,7 @@ export class Device {
 	async destroy(): Promise<void> {
 		//#ifndef H5
 		this.tick.stop();
-		await this.connection.stopBluetoothSearch();
+		await this.scan.stopBluetoothSearch();
 		if (this.currentDeviceId != "") {
 			disconnect(this.currentDeviceId);
 		}

@@ -1,3 +1,4 @@
+/** 协议探活：写 0x34 验证 GATT 通道可用。 */
 import { BOOM_CMD } from "../../bluetooth/boom-constants";
 import { logger } from "../../service/logger";
 import { sleepTimeout } from "../../utils";

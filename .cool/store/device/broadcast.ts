@@ -1,3 +1,4 @@
+/** 0x50 广播：解析、落库、上传，并监控扫描健康。 */
 import {
 	bluetoothDataManager,
 	bluetoothUploader,
@@ -33,7 +34,6 @@ const BROADCAST_RECOVERY_ERROR_TEXT =
 export class DeviceBroadcast {
 	private device: Device;
 	private broadcastSeq: number = 0;
-	private boundBroadcastScanning: boolean = false;
 	private lastAcceptedBoundBroadcastUtc: number = 0;
 	/**
 	 * 最近一次真正落库的设备秒。
@@ -104,16 +104,19 @@ export class DeviceBroadcast {
 		}
 	}
 
-	setBoundBroadcastScanning(scanning: boolean): void {
-		this.boundBroadcastScanning = scanning;
-		if (scanning == true) {
+	/** 扫描状态只认 state.scanPurpose，不再维护本地副本。 */
+	private isBoundBroadcastScanning(): boolean {
+		return this.device.state.scanPurpose.value == "boundBroadcast";
+	}
+
+	onScanStarted(boundBroadcast: boolean): void {
+		if (boundBroadcast == true) {
 			this.resetBoundScanWindow();
 			this.resetStaleBroadcastTracking();
 		}
 	}
 
 	markScanStopped(): void {
-		this.boundBroadcastScanning = false;
 		this.resetBoundScanWindow();
 		this.resetStaleBroadcastTracking();
 	}
@@ -199,7 +202,7 @@ export class DeviceBroadcast {
 	}
 
 	private logBoundScanMiss(devices: DeviceInfo[]): void {
-		if (this.boundBroadcastScanning == false) return;
+		if (this.isBoundBroadcastScanning() == false) return;
 		const now = Date.now();
 		if (now - this.lastBoundScanDebugAt < 2000) return;
 		this.lastBoundScanDebugAt = now;
@@ -224,7 +227,7 @@ export class DeviceBroadcast {
 	private tryParseBroadcast(d: DeviceInfo): void {
 		const ad = d.advertisData ?? null;
 		if (ad == null || ad.length <= 0) {
-			if (this.boundBroadcastScanning == true) {
+			if (this.isBoundBroadcastScanning() == true) {
 				logger.info(
 					"bluetooth",
 					`[BOOM-ADV] 绑定设备广播无 manufacturerData: ${d.deviceId}`
@@ -235,7 +238,7 @@ export class DeviceBroadcast {
 		const hex = ad.map((b) => encodeU8(b)).join("");
 		const vHex = extractCustomAdvVHex(hex);
 		if (vHex == null) {
-			if (this.boundBroadcastScanning == true) {
+			if (this.isBoundBroadcastScanning() == true) {
 				logger.info(
 					"bluetooth",
 					`[BOOM-ADV] 绑定设备 manufacturerData 长度不匹配: ${d.deviceId}, raw=${hex}`
@@ -257,7 +260,7 @@ export class DeviceBroadcast {
 				return;
 			}
 			this.acceptBroadcastRecord(ctx, r);
-		} else if (this.boundBroadcastScanning == true) {
+		} else if (this.isBoundBroadcastScanning() == true) {
 			logger.info(
 				"bluetooth",
 				`[BOOM-ADV] 绑定设备广播解析失败: ${d.deviceId}, raw=${hex}, v=${vHex}`
@@ -368,7 +371,7 @@ export class DeviceBroadcast {
 	private async restartBoundBroadcastScanAsync(reason: string): Promise<void> {
 		const hardRecover = this.shouldUseHardBroadcastRecovery(reason);
 		try {
-			await this.device.connection.restartBoundBroadcastScan(reason, hardRecover);
+			await this.device.scan.restartBoundBroadcastScan(reason, hardRecover);
 		} catch (e) {
 			logger.warn("bluetooth", "[BOOM-ADV] 重启广播扫描失败:", e);
 		} finally {
@@ -626,7 +629,7 @@ export class DeviceBroadcast {
 			"bluetooth",
 			"[BOOM-ADV] 绑定设备广播时间异常且校时失败，已停止自动使用并提示用户"
 		);
-		this.device.connection.stopBluetoothSearch();
+		this.device.scan.stopBluetoothSearch();
 		this.device.tick.stop();
 		this.device.realtime.value = null;
 		this.device.broadcastDebug.value = null;

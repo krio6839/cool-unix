@@ -1,22 +1,13 @@
 /**
- * 心跳：全套后台节奏的**唯一决策点**。
+ * 心跳：全套后台节奏的唯一决策点。
  *
- * 三件事各归各的模块——广播负责采集（`broadcast.ts` 落库后只喊一声 `poke()`）、判定负责
- * 推进基准（`history/baseline.ts`）、补数据负责连接读取（`history-repair.ts`）。这个文件
- * 是它们之间唯一的时序约定：谁都不认识别人的节奏，只知道自己被 tick 到了。
+ * 三件事各归各的模块：broadcast 采集、history/baseline 推进基准、history-repair 读取。
+ * 这里只约定时序，谁都不认识别人的节奏。
  *
- * 一次 tick 固定三步：`classify()`（同时推进 `B` 与 `C`）→ `uploadData()`，然后
- * `maybeBackfillEvents()` 与 `maybeConnect()`。判定与上传是两件独立的事——判定依据是本地
- * 的 `broadcast_data`，不是上传结果，弱网下上传失败只会让 `uploaded` 保持 0，不会把已经收齐的秒
- * 判成待补。
+ * 一次 tick：classify() → uploadData() → maybeBackfillEvents() → maybeConnect()。
+ * 判定依据是本地 broadcast_data，不是上传结果；弱网上传失败不会把已收齐的秒判成待补。
  *
- * 广播在线时分类每轮都在追，`B` 与 `C` 因此一起贴着 `stableCeiling`，不累积。
- * 连接由三道闸门把关（`B` 的落后量、最小间隔、设备是否在场）：连接会掐掉广播，所以它的
- * 频率由「本来就必须连的事」决定，落后量只搭顺风车，不制造连接。
- *
- * 事件读取（睡眠事件的唯一来路）是这层节奏里的一个例外：它有自己的一条底线——**至少每小时
- * 读一次**，由 `maybeBackfillEvents()` 在每轮心跳里检查。它不吃那三道闸门，理由见
- * `maybeBackfillEvents()`。
+ * 连接受三道闸门约束（B 落后量、最小间隔、设备在场）；事件读取例外，至少每小时一次。
  */
 import { ref } from "vue";
 import { formatHistorySec, historyBaseline } from "../../bluetooth/history/baseline";

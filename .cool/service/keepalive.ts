@@ -89,7 +89,7 @@ async function maintainBoundBroadcastScanFromKeepAlive(reason: KeepAliveTickReas
 	if (device.boundDeviceId == "") return;
 	// 保活 tick 不发 GATT 命令，但要在后台持续维护绑定广播扫描。
 	try {
-		await device.connection.maintainBoundBroadcastScan(`keepalive ${reason}`);
+		await device.scan.maintainBoundBroadcastScan(`keepalive ${reason}`);
 	} catch (e) {
 		logger.warn("keepalive", "保活绑定广播扫描维护失败", reason, e);
 	}

@@ -1,3 +1,4 @@
+/** GATT 任务互斥锁：同一时刻只允许一个 GATT 操作。 */
 import type { GattTaskName } from "./types/gatt-types";
 import { logger } from "../../service/logger";
 

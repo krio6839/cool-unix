@@ -1,10 +1,10 @@
+/** 历史补录 + 事件读取：读 0x3A~0x3D、落库、返回结果。 */
 import { formatHistorySec, historyBaseline } from "../../bluetooth/history/baseline";
 import { bluetoothDatabase } from "../../bluetooth/database";
 import {
 	BOOM_CMD,
 	bluetoothDataManager,
 	bluetoothUploader,
-	LOG_EVENT_NAMES,
 	LOG_EVENT_TYPE,
 	parseEventDataHeader,
 	parseLogDataList,
@@ -15,12 +15,14 @@ import type {
 	EventDataHeaderResponse,
 	LogDataItem,
 	SleepData,
-	VitalDataPerSecond,
 	VitalDataQueryResponse
 } from "../../bluetooth";
 import { ref } from "vue";
 import type { Device } from "./index";
 import { logger } from "../../service/logger";
+import { sleepTimeout } from "../../utils";
+import { formatMaybeTime, logEventItems, logEventReadResult } from "./history-log";
+import { getParsedNumber } from "../../utils/parse";
 
 export type HistoryReadStatus =
 	"DONE" | "STOPPED" | "LIMIT" | "TIMEOUT" | "PAGE_STALLED" | "SEND_FAILED";
@@ -162,9 +164,6 @@ const EVENT_BATCH_SETTLE_MS = 600;
  */
 const VITAL_READ_MINUTES = 2;
 const VITAL_READ_DIRECTION = 1;
-/** 调试弹窗展示历史明细时最多输出的行数。 */
-const MAX_FORMAT_DETAIL_LINES = 260;
-
 export class DeviceHistoryReader implements RangeReader {
 	/** 0x3A/0x3B 最近一次生命体征查询结果（多帧重组后） */
 	vitalDataResponse = ref<VitalDataQueryResponse | null>(null);
@@ -274,7 +273,7 @@ export class DeviceHistoryReader implements RangeReader {
 				}
 				logger.info(
 					"bluetooth",
-					`[BOOM] 事件头(0x3C): type=${header.type}, snRange=${header.earliestSn}~${header.latestSn}, timeRange=${header.earliestSec} ${this.formatMaybeTime(header.earliestSec)} ~ ${header.latestSec} ${this.formatMaybeTime(header.latestSec)}`
+					`[BOOM] 事件头(0x3C): type=${header.type}, snRange=${header.earliestSn}~${header.latestSn}, timeRange=${header.earliestSec} ${formatMaybeTime(header.earliestSec)} ~ ${header.latestSec} ${formatMaybeTime(header.latestSec)}`
 				);
 			} else {
 				const r = parseLogDataList(vHex, 2);
@@ -285,7 +284,7 @@ export class DeviceHistoryReader implements RangeReader {
 					"bluetooth",
 					`[BOOM] 事件批次解析: t=0x${t.toString(16)}, vBytes=${vHex.length / 2}, count=${r.items.length}, unique=${items.length}, nextOff=${r.nextOff}`
 				);
-				this.logEventItems("[BOOM] 事件批次明细(0x3D)", items, 12);
+				logEventItems("[BOOM] 事件批次明细(0x3D)", items, 12);
 				if (items.length > 0) {
 					this.eventDataListRaw = this.eventDataListRaw.concat(items);
 					if (this.displaySuspended == false) {
@@ -325,20 +324,12 @@ export class DeviceHistoryReader implements RangeReader {
 	}
 
 	/**
-	 * 顺序读 `[fromSec, toSec)`。自动补录与测试页的手动读取走的是这一条链路。
+	 * 顺序读 [fromSec, toSec)，自动补录与测试页手动读取共用。
 	 *
-	 * 设备在 `direction=1` 下会跳过没记录的时间、直接给下一段有数据的页，所以一路读下去
-	 * 就是完整的补录，不必先在本地算出一张待补区间清单再逐段翻页。
+	 * fromSec 应当就是当前 B：传更晚的起点会跳过 [B, fromSec)，本轮降级为「只落库不记账」。
+	 * direction=0 时从右端往回翻，同样只落库不记账。
 	 *
-	 * **`fromSec` 应当就是当前的 `B`**（自动补录、以及测试页的「从基准 B 读取」都满足）。
-	 * 传更晚的起点是允许的，但那会跳过 `[B, fromSec)`：这段既没读过、设备也没确认过，
-	 * 所以 `readVitalRange` 会把本轮降级成「只落库不记账」。
-	 *
-	 * `options.direction = 0` 时窗口不变、从右端往回翻（测试页的「向更早」），同样只落库不记账——
-	 * 见 `readVitalRange`。
-	 *
-	 * `options` 不能给默认值：本方法实现 `RangeReader`，UTS 不许覆盖方法声明默认值。不需要
-	 * 可选项时显式传 `null`。
+	 * options 不能给默认值：实现 RangeReader，UTS 不许覆盖方法声明默认值。
 	 */
 	async readVitalRangeForward(
 		fromSec: number,
@@ -351,23 +342,13 @@ export class DeviceHistoryReader implements RangeReader {
 	}
 
 	/**
-	 * 读 `[startSec, anchor)` 这一段：只建立一次 `0x3A` 查询上下文，随后持续发 `0x3B`
-	 * **向更新方向**翻页，直到覆盖到 `anchor` 或设备声明没有更多数据。
+	 * 读 [startSec, anchor)：建一次 0x3A 上下文，持续 0x3B 向新翻页。
 	 *
-	 * 每页落库后按记账规则把该页可确认的范围并进 `B`——只推到 `stableCeiling`，超出部分等它
-	 * 自然稳定。**每页都推一次 `B`**，所以中途失败也不会丢掉已确认的部分，下一次从新的 `B`
-	 * 接着读。
+	 * 每页落库后把可确认范围并进 B，只推到 stableCeiling；中途失败不丢已确认部分。
+	 * 设备跳过区间是正常路径（关机/未佩戴），B 直接推过去。
 	 *
-	 * 设备跳过区间是**正常路径**：设备关机 / 未佩戴时会把这段直接略过、给一个更晚的页，
-	 * 首包落在窗口内部之后说明中间那段设备确实没有数据；`startSec == 0` 则表示 `startSec`
-	 * 之后一个字节都没有。两者都是「设备已确认无数据」，`B` 直接推过去。
-	 *
-	 * **记账前提是 `startSec <= B`。** `advanceAccounted` 只会抬高 `B`，所以从更晚的起点读时，
-	 * 第一页的页终点就会把 `[B, startSec)` 这段**既没读过、设备也没确认过**的秒记成已记账，
-	 * 等于平白抹掉一段补录机会。这种情况降级成「只落库不记账」，并如实报给调用方。
-	 *
-	 * `direction = 0` 时窗口不变、仍写作 `[startSec, anchor)`，只是从右端 `anchor` 开始往回翻，
-	 * 读到 `startSec` 收尾；它翻的正是已确认过的那一段，所以同样只落库不记账。
+	 * 记账前提是 startSec <= B：从更晚起点读会把 [B, startSec) 误记成已记账，
+	 * 这种情况降级为「只落库不记账」。direction=0 从 anchor 往回翻，同样不记账。
 	 */
 	private async readVitalRange(
 		label: string,
@@ -739,7 +720,7 @@ export class DeviceHistoryReader implements RangeReader {
 				return this.makeVitalResult("STOPPED", "stopped by caller", page, responses);
 			}
 			if (pageDelayMs > 0) {
-				await this.sleep(pageDelayMs);
+				await sleepTimeout(pageDelayMs);
 			}
 
 			ok = await this.device.protocol.continueReadVitalData(options.minutes);
@@ -902,7 +883,7 @@ export class DeviceHistoryReader implements RangeReader {
 				);
 			}
 			if (pageDelayMs > 0) {
-				await this.sleep(pageDelayMs);
+				await sleepTimeout(pageDelayMs);
 			}
 
 			ok = await this.device.protocol.continueReadEventData(options.maxCount);
@@ -1034,7 +1015,7 @@ export class DeviceHistoryReader implements RangeReader {
 		startListCount: number
 	): EventAutoReadResult {
 		const items = this.eventDataListRaw.slice(startListCount);
-		this.logEventReadResult(status, message, header, pages, items);
+		logEventReadResult(status, message, header, pages, items);
 		return {
 			status,
 			message,
@@ -1085,12 +1066,12 @@ export class DeviceHistoryReader implements RangeReader {
 
 	private toSleepData(item: LogDataItem): SleepData | null {
 		const parsed = item.parsedEvent;
-		const sleepOnsetTime = this.getParsedNumber(parsed, "sleepOnsetTime");
-		const awakeTime = this.getParsedNumber(parsed, "awakeTime");
-		const lightSleepPeriod = this.getParsedNumber(parsed, "lightSleepPeriod");
-		const deepSleepPeriod = this.getParsedNumber(parsed, "deepSleepPeriod");
-		const otherSleepPeriod = this.getParsedNumber(parsed, "otherSleepPeriod");
-		const heartRateRest = this.getParsedNumber(parsed, "heartRateRest");
+		const sleepOnsetTime = getParsedNumber(parsed, "sleepOnsetTime");
+		const awakeTime = getParsedNumber(parsed, "awakeTime");
+		const lightSleepPeriod = getParsedNumber(parsed, "lightSleepPeriod");
+		const deepSleepPeriod = getParsedNumber(parsed, "deepSleepPeriod");
+		const otherSleepPeriod = getParsedNumber(parsed, "otherSleepPeriod");
+		const heartRateRest = getParsedNumber(parsed, "heartRateRest");
 		if (item.ts <= 0 || sleepOnsetTime <= awakeTime || awakeTime < 0) return null;
 		return {
 			reportTimestamp: item.ts,
@@ -1112,7 +1093,7 @@ export class DeviceHistoryReader implements RangeReader {
 			if (this.vitalDataResponseSeqValue > beforeSeq) {
 				return this.latestVitalDataResponse;
 			}
-			await this.sleep(120);
+			await sleepTimeout(120);
 		}
 		return null;
 	}
@@ -1126,7 +1107,7 @@ export class DeviceHistoryReader implements RangeReader {
 			if (this.eventDataHeaderSeqValue > beforeSeq) {
 				return this.latestEventDataHeader;
 			}
-			await this.sleep(120);
+			await sleepTimeout(120);
 		}
 		return null;
 	}
@@ -1149,218 +1130,9 @@ export class DeviceHistoryReader implements RangeReader {
 			if (seenFirstBatch == true && Date.now() - lastChangedAt >= EVENT_BATCH_SETTLE_MS) {
 				return this.eventDataListRaw.length - beforeListCount;
 			}
-			await this.sleep(120);
+			await sleepTimeout(120);
 		}
 		return null;
 	}
 
-	private sleep(ms: number): Promise<void> {
-		return new Promise<void>((resolve) => {
-			setTimeout(() => {
-				resolve();
-			}, ms);
-		});
-	}
-
-	formatVitalAutoDetail(responses: VitalDataQueryResponse[]): string {
-		if (responses.length == 0) return "-";
-		const lines: string[] = [];
-		let total = 0;
-		let valid = 0;
-		let stopped = false;
-		for (let p = 0; p < responses.length; p++) {
-			const r = responses[p];
-			let pageValid = 0;
-			for (let i = 0; i < r.vitalData.length; i++) {
-				if (r.vitalData[i].valid == true) pageValid++;
-			}
-			total += r.vitalData.length;
-			valid += pageValid;
-			lines.push(
-				`page=${p + 1} startSec=${r.startSec} ${this.formatMaybeTime(r.startSec)} direction=${r.direction} n=${r.n} valid=${pageValid}/${r.vitalData.length}`
-			);
-			for (let i = 0; i < r.rmssdSdnn.length; i++) {
-				const m = r.rmssdSdnn[i];
-				lines.push(
-					m.valid == true
-						? `  minute=${i + 1} rmssd=${m.rmssd.toFixed(2)} sdnn=${m.sdnn.toFixed(2)}`
-						: `  minute=${i + 1} rmssd/sdnn=FF`
-				);
-			}
-			for (let i = 0; i < r.vitalData.length; i++) {
-				if (lines.length >= MAX_FORMAT_DETAIL_LINES) {
-					stopped = true;
-					break;
-				}
-				lines.push("  " + this.formatVitalSecond(r.vitalData[i], p + 1, i, r.startSec));
-			}
-			if (stopped == true) break;
-		}
-		const head = `summary pages=${responses.length} valid=${valid}/${total}`;
-		if (stopped == true) {
-			lines.push("... 明细过长，已截断");
-		}
-		return [head].concat(lines).join("\n");
-	}
-
-	formatEventAutoDetail(items: LogDataItem[]): string {
-		if (items.length == 0) return "-";
-		const lines: string[] = [`summary items=${items.length}`];
-		for (let i = 0; i < items.length && i < MAX_FORMAT_DETAIL_LINES; i++) {
-			const it = items[i];
-			const typeName = LOG_EVENT_NAMES[it.eventType] ?? "?";
-			lines.push(
-				`#${i} sn=${it.header.sn} globalSn=${it.header.globalSn} ts=${it.ts} ${this.formatMaybeTime(it.ts)} tick=${it.tick} type=${it.eventType}(${typeName}) len=${it.dataLen} data=${it.eventDataHex} parsed=${this.formatEventParsedForDetail(it.eventType, it.parsedEvent)}`
-			);
-		}
-		if (items.length > MAX_FORMAT_DETAIL_LINES) {
-			lines.push("... 明细过长，已截断");
-		}
-		return lines.join("\n");
-	}
-
-	formatEventAutoBrief(items: LogDataItem[], maxLines: number): string {
-		if (items.length == 0) return "-";
-		let limit = maxLines;
-		if (limit <= 0) limit = 20;
-		const lines: string[] = [
-			`summary items=${items.length}, showing=${items.length < limit ? items.length : limit}`
-		];
-		for (let i = 0; i < items.length && i < limit; i++) {
-			const it = items[i];
-			const typeName = LOG_EVENT_NAMES[it.eventType] ?? "?";
-			lines.push(
-				`#${i} sn=${it.header.sn} globalSn=${it.header.globalSn} ts=${it.ts} ${this.formatMaybeTime(it.ts)} type=${it.eventType}(${typeName}) parsed=${this.formatEventParsedForDetail(it.eventType, it.parsedEvent)}`
-			);
-		}
-		if (items.length > limit) {
-			lines.push("... 还有更多事件，测试页可查看完整明细");
-		}
-		return lines.join("\n");
-	}
-
-	private logEventReadResult(
-		status: HistoryReadStatus,
-		message: string,
-		header: EventDataHeaderResponse | null,
-		pages: number,
-		items: LogDataItem[]
-	): void {
-		let headerText = "header=null";
-		if (header != null) {
-			headerText = `header type=${header.type}, snRange=${header.earliestSn}~${header.latestSn}, timeRange=${this.formatMaybeTime(header.earliestSec)}~${this.formatMaybeTime(header.latestSec)}`;
-		}
-		logger.info(
-			"bluetooth",
-			`[BOOM] 事件读取结果: status=${status}, message=${message}, pages=${pages}, items=${items.length}, ${headerText}`
-		);
-		this.logEventItems("[BOOM] 事件最终明细", items, 20);
-	}
-
-	private logEventItems(title: string, items: LogDataItem[], maxLines: number): void {
-		if (items.length == 0) {
-			logger.info("bluetooth", `${title}: empty`);
-			return;
-		}
-		let limit = maxLines;
-		if (limit <= 0) limit = 10;
-		const lines: string[] = [
-			`${title}: count=${items.length}, showing=${items.length < limit ? items.length : limit}`
-		];
-		for (let i = 0; i < items.length && i < limit; i++) {
-			lines.push(this.formatEventItemForLog(items[i], i));
-		}
-		if (items.length > limit) {
-			lines.push(`... truncated ${items.length - limit}`);
-		}
-		logger.info("bluetooth", lines.join("\n"));
-	}
-
-	private formatEventItemForLog(item: LogDataItem, index: number): string {
-		const typeName = LOG_EVENT_NAMES[item.eventType] ?? "?";
-		return `#${index} globalSn=${item.header.globalSn}, sn=${item.header.sn}, ts=${item.ts} ${this.formatMaybeTime(item.ts)}, tick=${item.tick}, type=${item.eventType}(${typeName}), len=${item.dataLen}, data=${item.eventDataHex}, parsed=${this.formatEventParsedForDetail(item.eventType, item.parsedEvent)}`;
-	}
-
-	private formatEventParsedForDetail(eventType: number, parsed: UTSJSONObject): string {
-		if (
-			eventType == LOG_EVENT_TYPE.Text ||
-			eventType == LOG_EVENT_TYPE.RemoteCmd ||
-			eventType == LOG_EVENT_TYPE.SetDeviceSn
-		) {
-			return `text="${this.getParsedString(parsed, "text")}"`;
-		}
-		if (eventType == LOG_EVENT_TYPE.Reset) {
-			return `reason=${this.getParsedNumber(parsed, "value")}`;
-		}
-		if (eventType == LOG_EVENT_TYPE.SetTime) {
-			const oldSec = this.getParsedNumber(parsed, "oldSec");
-			const newSec = this.getParsedNumber(parsed, "newSec");
-			return `old=${oldSec} ${this.formatMaybeTime(oldSec)} -> new=${newSec} ${this.formatMaybeTime(newSec)}`;
-		}
-		if (eventType == LOG_EVENT_TYPE.FormatDS || eventType == LOG_EVENT_TYPE.SflashErase) {
-			return `address=${this.getParsedNumber(parsed, "address")}`;
-		}
-		if (eventType == LOG_EVENT_TYPE.Wear) {
-			const before = this.getParsedNumber(parsed, "before");
-			const after = this.getParsedNumber(parsed, "after");
-			return `wear ${before == 1 ? "佩戴" : "未佩戴"} -> ${after == 1 ? "佩戴" : "未佩戴"}`;
-		}
-		if (eventType == LOG_EVENT_TYPE.SleepResult) {
-			const onset = this.getParsedNumber(parsed, "sleepOnsetTime");
-			const awake = this.getParsedNumber(parsed, "awakeTime");
-			const light = this.getParsedNumber(parsed, "lightSleepPeriod");
-			const deep = this.getParsedNumber(parsed, "deepSleepPeriod");
-			const other = this.getParsedNumber(parsed, "otherSleepPeriod");
-			const heartRateRest = this.getParsedNumber(parsed, "heartRateRest");
-			return `sleep onset=${onset} awake=${awake} light=${this.formatDurationSeconds(light)} deep=${this.formatDurationSeconds(deep)} other=${this.formatDurationSeconds(other)} restHr=${heartRateRest}`;
-		}
-		if (eventType == LOG_EVENT_TYPE.Sedentary) {
-			return `threshold=${this.formatDurationSeconds(this.getParsedNumber(parsed, "thresholdSec"))}`;
-		}
-		if (eventType == LOG_EVENT_TYPE.SetBiometricInfo) {
-			return `gender=${this.getParsedNumber(parsed, "gender")} weight=${(this.getParsedNumber(parsed, "weight") / 100).toFixed(1)}kg height=${(this.getParsedNumber(parsed, "height") / 100).toFixed(1)}cm age=${this.getParsedNumber(parsed, "age")} ppg=${this.getParsedNumber(parsed, "ppgPosition")} bhr=${this.getParsedNumber(parsed, "bhr")}`;
-		}
-		const text = JSON.stringify(parsed);
-		if (text == null || text == "") return "{}";
-		return text;
-	}
-
-	private getParsedNumber(value: UTSJSONObject, key: string): number {
-		const raw = value[key];
-		if (raw == null) return 0;
-		return raw as number;
-	}
-
-	private getParsedString(value: UTSJSONObject, key: string): string {
-		const raw = value[key];
-		if (raw == null) return "";
-		return raw as string;
-	}
-
-	private formatDurationSeconds(sec: number): string {
-		if (sec <= 0) return "0s";
-		const h = Math.floor(sec / 3600);
-		const m = Math.floor((sec % 3600) / 60);
-		const s = sec % 60;
-		if (h > 0) return `${h}h${m}m${s}s`;
-		if (m > 0) return `${m}m${s}s`;
-		return `${s}s`;
-	}
-
-	private formatMaybeTime(sec: number): string {
-		if (sec <= 0) return "0";
-		return new Date(sec * 1000).toLocaleString();
-	}
-
-	private formatVitalSecond(
-		d: VitalDataPerSecond,
-		page: number,
-		index: number,
-		baseSec: number
-	): string {
-		const behavior = (d.status >> 3) & 0x07;
-		const activity = d.status & 0x07;
-		const sec = baseSec > 0 ? baseSec + index : 0;
-		return `p${page}#${index} ts=${sec} ${this.formatMaybeTime(sec)} hr=${d.hr} valid=${d.valid} status=${d.status} behavior=${behavior} activity=${activity} pitch=${d.pitch} acc=${d.acc} ppi=${d.ppi}`;
-	}
 }

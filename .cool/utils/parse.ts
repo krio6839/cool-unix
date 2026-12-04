@@ -30,6 +30,22 @@ export function parseObject<T>(data: string): T | null {
 	// #endif
 }
 
+/* ===== 事件 parsed 字段安全取值 ===== */
+
+/** 从事件 parsed 对象取数字，缺省 0 */
+export function getParsedNumber(value: UTSJSONObject, key: string): number {
+	const raw = value[key];
+	if (raw == null) return 0;
+	return raw as number;
+}
+
+/** 从事件 parsed 对象取字符串，缺省空串 */
+export function getParsedString(value: UTSJSONObject, key: string): string {
+	const raw = value[key];
+	if (raw == null) return "";
+	return raw as string;
+}
+
 /**
  * 解析透传样式对象
  * @param data 要解析的数据

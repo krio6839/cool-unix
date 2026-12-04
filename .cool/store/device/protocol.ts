@@ -80,53 +80,18 @@ export class DeviceProtocol {
 		this.notifyCharUuid = "";
 		this.device.touchState();
 
-		// 连接回调早于服务发现完成，首次几乎必失败；先多等一会，减少一次无谓往返
-		await new Promise<void>((resolve, reject) => {
-			setTimeout(() => {
-				resolve();
-			}, 800);
-		});
-
+		// 插件侧 getBLEDeviceServices 已改为等待 onServicesDiscovered（最多 5s），
+		// 这里不再预等待 + 重试，失败就是真失败。
 		let services: GetBLEDeviceServicesSuccessService[] = [];
-		let retryCount = 0;
-		const maxRetries = 5;
-		// 服务发现时间因设备而异：间隔递增，既不空等 1s，也不过早放弃
-		const retryDelays = [400, 600, 800, 1000];
-
-		// 重试机制获取 services
-		while (retryCount < maxRetries) {
-			try {
-				services = await getServices(deviceId);
-				if (services && services.length > 0) {
-					break;
-				}
-				logger.warn(
-					"bluetooth",
-					"[BOOM-PROTO] 获取 services 为空",
-					`retry=${retryCount + 1}`
-				);
-			} catch (error) {
-				logger.warn(
-					"bluetooth",
-					"[BOOM-PROTO] 获取 services 失败",
-					`retry=${retryCount + 1}, error=${error}`
-				);
-			}
-
-			retryCount++;
-			if (retryCount < maxRetries) {
-				const delay = retryDelays[retryCount - 1] ?? 1000;
-				await new Promise<void>((resolve, reject) => {
-					setTimeout(() => {
-						resolve();
-					}, delay);
-				});
-			}
+		try {
+			services = await getServices(deviceId);
+		} catch (error) {
+			logger.warn("bluetooth", "[BOOM-PROTO] 获取 services 失败", `${error}`);
 		}
 
-		if (!services || services.length == 0) {
+		if (services.length == 0) {
 			logger.error("bluetooth", "[BOOM-PROTO] 获取 services 最终失败", deviceId);
-			throw new Error(`无法获取设备 ${deviceId} 的 services，已重试 ${maxRetries} 次`);
+			throw new Error(`无法获取设备 ${deviceId} 的 services`);
 		}
 
 		this.services = services;
