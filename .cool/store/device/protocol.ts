@@ -80,16 +80,18 @@ export class DeviceProtocol {
 		this.notifyCharUuid = "";
 		this.device.touchState();
 
-		// 等待设备连接稳定
+		// 连接回调早于服务发现完成，首次几乎必失败；先多等一会，减少一次无谓往返
 		await new Promise<void>((resolve, reject) => {
 			setTimeout(() => {
 				resolve();
-			}, 500);
+			}, 800);
 		});
 
 		let services: GetBLEDeviceServicesSuccessService[] = [];
 		let retryCount = 0;
-		const maxRetries = 3;
+		const maxRetries = 5;
+		// 服务发现时间因设备而异：间隔递增，既不空等 1s，也不过早放弃
+		const retryDelays = [400, 600, 800, 1000];
 
 		// 重试机制获取 services
 		while (retryCount < maxRetries) {
@@ -113,10 +115,11 @@ export class DeviceProtocol {
 
 			retryCount++;
 			if (retryCount < maxRetries) {
+				const delay = retryDelays[retryCount - 1] ?? 1000;
 				await new Promise<void>((resolve, reject) => {
 					setTimeout(() => {
 						resolve();
-					}, 1000);
+					}, delay);
 				});
 			}
 		}
