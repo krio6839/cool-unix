@@ -378,7 +378,7 @@ export class DeviceBiometric {
 		const sentAt = Date.now();
 		const sent = await this.device.protocol.readBiometric();
 		if (sent == false) return null;
-		return this.waitResponse(beforeSeq, sentAt, null);
+		return this.waitResponse(beforeSeq, sentAt, null, RESPONSE_TIMEOUT_MS);
 		//#endif
 		return null;
 	}
@@ -389,7 +389,7 @@ export class DeviceBiometric {
 		const sentAt = Date.now();
 		const sent = await this.device.protocol.setBiometric(info);
 		if (sent == false) return null;
-		return this.waitResponse(beforeSeq, sentAt, info);
+		return this.waitResponse(beforeSeq, sentAt, info, RESPONSE_TIMEOUT_MS);
 		//#endif
 		return null;
 	}
@@ -397,8 +397,9 @@ export class DeviceBiometric {
 	private async waitResponse(
 		beforeSeq: number,
 		sentAt: number,
-		expected: VitalBiometric | null
+		expected: VitalBiometric | null,
+		timeoutMs: number
 	): Promise<VitalBiometric | null> {
-		return waitBiometricResponse(this.device, beforeSeq, sentAt, expected, RESPONSE_TIMEOUT_MS);
+		return waitBiometricResponse(this.device, beforeSeq, sentAt, expected, timeoutMs);
 	}
 }
