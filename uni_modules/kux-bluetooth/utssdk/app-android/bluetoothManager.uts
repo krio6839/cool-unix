@@ -3,6 +3,7 @@ import BluetoothAdapter from "android.bluetooth.BluetoothAdapter";
 import BluetoothAdapterLeScanCallback from "android.bluetooth.BluetoothAdapter.LeScanCallback";
 import Intent from "android.content.Intent";
 import Handler from "android.os.Handler";
+import { BoomAdapterStateReceiver } from "uts.sdk.modules.kuxBluetooth";
 import {
 	StartScanningCallback,
 	ApiCommonOptions,
@@ -244,10 +245,15 @@ export class BluetoothManager implements IBluetooth {
 	 * kux 原逻辑用 mOnFundDeviceList.indexOf(device) 更新 mOnfoundDevices[index]，
 	 * 两个列表一旦不同步会抛 IndexOutOfBounds，表现为 startDiscovery 10008 系统异常。
 	 */
-	private _clearScanCaches() {
+	private _clearScanCaches(keepDiscovered: boolean) {
 		this._clearScanReportCaches();
-		this.discoveredDevices.clear();
-		this.mDiscoveredDevices.clear();
+		// BOOM PATCH: 报告列表必须清（避免 indexOf 不同步抛 IndexOutOfBounds），
+		// 但 discoveredDevices / mDiscoveredDevices 是 createBLEConnection 的 10002 校验依据，
+		// 重启扫描时保留，已发现过的设备才能直接连。
+		if (keepDiscovered == false) {
+			this.discoveredDevices.clear();
+			this.mDiscoveredDevices.clear();
+		}
 	}
 
 	/**
@@ -391,6 +397,28 @@ export class BluetoothManager implements IBluetooth {
 
 				this._checkBluetoothAdapter(options?.fail, options?.complete);
 
+				// BOOM PATCH: 重新打开适配器时旧扫描必然失效，重置标志，
+				// 否则重开后 startDiscovery 会报 10008「当前存在正在扫描的任务」。
+				this.scanning = false;
+
+				// BOOM PATCH: 监听系统蓝牙开关。原逻辑只在 open/close 时手动回调，
+				// 用户下拉关蓝牙时 App 收不到 available=false。
+				BoomAdapterStateReceiver.register(UTSAndroid.getAppContext()!, (state: number) => {
+					if (state == BluetoothAdapter.STATE_OFF) {
+						this.scanning = false;
+						this._clearScanCaches(false);
+						this.mOnBluetoothAdapterStateChangeCallback?.({
+							discovering: false,
+							available: false
+						} as OnBluetoothAdapterStateChangeRes);
+					} else if (state == BluetoothAdapter.STATE_ON) {
+						this.mOnBluetoothAdapterStateChangeCallback?.({
+							discovering: false,
+							available: true
+						} as OnBluetoothAdapterStateChangeRes);
+					}
+				});
+
 				const res: OpenBluetoothAdapterSuccess = {
 					errCode: 0,
 					errMsg: "openBluetoothAdapter:ok"
@@ -422,7 +450,10 @@ export class BluetoothManager implements IBluetooth {
 			// 断开所有的连接
 			this.mBluetoothAdapter!.cancelDiscovery();
 			// 清空本地列表
-			this._clearScanCaches();
+			this._clearScanCaches(false);
+			// BOOM PATCH: 关闭时必须重置扫描标志，否则重开后 startDiscovery 报 10008
+			this.scanning = false;
+			BoomAdapterStateReceiver.unregister();
 			// 先释放所有 GATT client 再清空本地表：只有 close() 会注销系统回调，
 			// 否则旧 client 会继续向之后注册的处理器投递通知。
 			this.closeAllGattClients();
@@ -623,7 +654,8 @@ export class BluetoothManager implements IBluetooth {
 		}
 
 		this._checkBluetoothAdapter(options?.fail, options?.complete);
-		this._clearScanCaches();
+		// BOOM PATCH: 保留已发现设备表，重启扫描后仍可直接连接（避免 10002）
+		this._clearScanCaches(true);
 
 		this.scanning = true;
 		/**
@@ -1242,19 +1274,43 @@ export class BluetoothManager implements IBluetooth {
 		// 检查设备是否连接
 		this._checkConnctedDevices(deviceId, options?.fail, options?.complete);
 
-		let services: GetBLEDeviceServicesSuccessService[] = [];
+		// BOOM PATCH: 服务发现是异步的（GattCallback.onServicesDiscovered），
+		// 连接回调早于服务发现，首次调用缓存必然为空。这里挂起等待最多 5s，
+		// 而不是直接 fail 10004 让上层靠重试。
+		if (this.mBLEDiscoveredServices.has(deviceId)) {
+			this._completeGetServices(deviceId, options);
+			return;
+		}
+		this._waitForServices(deviceId, options, 5000);
+	}
 
-		// 检查设备服务是否存在
-		this._checkDiscoveredServices(deviceId, options?.fail, options?.complete);
+	private _waitForServices(
+		deviceId: string,
+		options: GetBLEDeviceServicesOptions,
+		remainingMs: number
+	) {
+		if (this.mBLEDiscoveredServices.has(deviceId)) {
+			this._completeGetServices(deviceId, options);
+			return;
+		}
+		if (remainingMs <= 0) {
+			const res = new KuxBluetoothFailImpl(10004);
+			options?.fail?.(res);
+			options?.complete?.(res);
+			return;
+		}
+		setTimeout(() => {
+			this._waitForServices(deviceId, options, remainingMs - 100);
+		}, 100);
+	}
 
-		services = this.mBLEDiscoveredServices.get(deviceId)!;
-
+	private _completeGetServices(deviceId: string, options: GetBLEDeviceServicesOptions) {
+		const services = this.mBLEDiscoveredServices.get(deviceId)!;
 		const res: GetBLEDeviceServicesSuccess = {
 			errCode: 0,
 			errMsg: "getBLEDeviceServices:ok",
 			services
 		};
-
 		options?.success?.(res);
 		options?.complete?.(res);
 	}

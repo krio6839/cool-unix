@@ -126,40 +126,52 @@ export class DeviceConnection {
 		this._adapterStateListening = true;
 		logger.info("bluetooth", "开始监听蓝牙适配器状态变化");
 		onAdapterStateChange((res) => {
-			logger.info(
-				"bluetooth",
-				"蓝牙适配器状态变化",
-				`available=${res.available}, discovering=${res.discovering}`
-			);
-			this.device.state.setDiscovering(res.discovering);
-			if (this.device.state.available.value == res.available) return;
-			this.device.state.setAvailable(res.available);
-			this.device.touchState();
-			if (res.available == false) {
-				// 蓝牙关闭：清理状态
-				logger.warn("bluetooth", "蓝牙已关闭");
-				this.device.state.set("UNPAIRED", "connection");
-				this.device.state.setError(t("蓝牙未开启"));
-			} else {
-				// 蓝牙开启：只自动恢复已绑定设备的广播扫描；未绑定时等待用户主动开始配对
-				logger.info("bluetooth", "蓝牙已开启");
-				if (this._adapterResetting == true) {
-					logger.info("bluetooth", "[SCAN] 适配器重置中，跳过状态回调自动扫描");
-					this.device.state.clearError();
-					return;
-				}
-				if (this.device.boundDeviceId == "") {
-					this.device.state.set("UNPAIRED", "connection");
-					this.device.touchState();
-				} else if (this.device.isDeletingDevice == true) {
-					logger.info("bluetooth", "[DEVICE] 删除设备中，跳过蓝牙开启后的自动扫描");
-				} else if (this.device.currentDeviceId == "") {
-					this.startBoundBroadcastScanSafely("adapter available");
-				}
-				this.device.state.clearError();
-			}
+			this.handleAdapterStateChange(res.available, res.discovering);
 		});
 		//#endif
+	}
+
+	/**
+	 * 适配器开关的统一处理。
+	 *
+	 * 原生回调只在 open/close 时触发，系统蓝牙开关收不到；
+	 * 轮询发现变化后也走这里，保证两条路径行为一致。
+	 */
+	private handleAdapterStateChange(available: boolean, discovering: boolean): void {
+		logger.info(
+			"bluetooth",
+			"蓝牙适配器状态变化",
+			`available=${available}, discovering=${discovering}`
+		);
+		this.device.state.setDiscovering(discovering);
+		if (this.device.state.available.value == available) return;
+		this.device.state.setAvailable(available);
+		this.device.touchState();
+		if (available == false) {
+			// 蓝牙关闭：插件那边 scanning 已经失效，App 层也要清，
+			// 否则重开蓝牙后 startBoundBroadcastScan 会误判「已在进行」跳过启动。
+			logger.warn("bluetooth", "蓝牙已关闭");
+			this.markScanIdle();
+			this.device.state.set("UNPAIRED", "connection");
+			this.device.state.setError(t("蓝牙未开启"));
+		} else {
+			// 蓝牙开启：只自动恢复已绑定设备的广播扫描；未绑定时等待用户主动开始配对
+			logger.info("bluetooth", "蓝牙已开启");
+			if (this._adapterResetting == true) {
+				logger.info("bluetooth", "[SCAN] 适配器重置中，跳过状态回调自动扫描");
+				this.device.state.clearError();
+				return;
+			}
+			if (this.device.boundDeviceId == "") {
+				this.device.state.set("UNPAIRED", "connection");
+				this.device.touchState();
+			} else if (this.device.isDeletingDevice == true) {
+				logger.info("bluetooth", "[DEVICE] 删除设备中，跳过蓝牙开启后的自动扫描");
+			} else if (this.device.currentDeviceId == "") {
+				this.startBoundBroadcastScanSafely("adapter available");
+			}
+			this.device.state.clearError();
+		}
 	}
 
 	async switchToBroadcastMode(): Promise<boolean> {

@@ -29,6 +29,9 @@ export class BluetoothManager implements IBluetooth {
 			if (this.mBluetoothManager == null) {
 				this.mBluetoothManager = BluetoothAdapterManager();
 			}
+			// BOOM PATCH: 重新打开适配器时旧扫描必然失效，重置标志，
+			// 否则重开后 startBluetoothDevicesDiscovery 报 10008。
+			this.scanning = false;
 			this.mBluetoothManager!.onBluetoothAdapterStateChange((bluetoothState) => {
 				this.mOnBluetoothAdapterStateChangeCallback?.({
 					discovering: bluetoothState.discovering,
@@ -367,23 +370,16 @@ export class BluetoothManager implements IBluetooth {
 		}
 	}
 	
-	getBLEDeviceServices(options: GetBLEDeviceServicesOptions) {
-		try {
-			const isDeviceConnected = this._checkIsDeviceConnected(options.deviceId, options.fail, options.complete);
-			if (!isDeviceConnected) {
-				const err = new KuxBluetoothFailImpl(10006);
-				options.fail?.(err);
-				options.complete?.(err);
-				return;
-			}
-			
-			const services = this.mBluetoothManager!.getBLEDeviceServices(for = options.deviceId);
-			if (services == null) {
-				const err = new KuxBluetoothFailImpl(10004);
-				options.fail?.(err);
-				options.complete?.(err);
-				return;
-			}
+	private _waitForServices(options: GetBLEDeviceServicesOptions, remainingMs: number) {
+		const manager = this.mBluetoothManager;
+		if (manager == null) {
+			const err = new KuxBluetoothFailImpl(10006);
+			options.fail?.(err);
+			options.complete?.(err);
+			return;
+		}
+		const services = manager.getBLEDeviceServices(for = options.deviceId);
+		if (services != null) {
 			const res: GetBLEDeviceServicesSuccess = {
 				errCode: 0,
 				errMsg: 'getBLEDeviceServices:ok',
@@ -395,9 +391,34 @@ export class BluetoothManager implements IBluetooth {
 					isPrimary: service.isPrimary
 				});
 			});
-			
 			options.success?.(res);
 			options.complete?.(res);
+			return;
+		}
+		if (remainingMs <= 0) {
+			const err = new KuxBluetoothFailImpl(10004);
+			options.fail?.(err);
+			options.complete?.(err);
+			return;
+		}
+		setTimeout(() => {
+			this._waitForServices(options, remainingMs - 100);
+		}, 100);
+	}
+
+	getBLEDeviceServices(options: GetBLEDeviceServicesOptions) {
+		try {
+			const isDeviceConnected = this._checkIsDeviceConnected(options.deviceId, options.fail, options.complete);
+			if (!isDeviceConnected) {
+				const err = new KuxBluetoothFailImpl(10006);
+				options.fail?.(err);
+				options.complete?.(err);
+				return;
+			}
+			
+			// BOOM PATCH: 服务发现是异步的（didDiscoverServices），首次调用缓存必然为空。
+			// 挂起等待最多 5s，不直接 fail 10004 让上层靠重试。
+			this._waitForServices(options, 5000);
 		} catch (error) {
 			const err = new KuxBluetoothFailImpl(10008);
 			err.cause = new SourceError(error.message ?? '获取蓝牙低功耗设备所有服务发生异常');
