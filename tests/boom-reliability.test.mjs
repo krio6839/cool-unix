@@ -3172,6 +3172,12 @@ test("wear location is read from and written to the device as a whole packet", a
 	assert.equal(bio.includes("ensureOnce"), true);
 	assert.equal(bio.includes("readOnce"), true);
 	assert.equal(bio.includes("writeOnce"), true);
+	// 完整结构必须落在 biometric，页面显示才有唯一数据源
+	assert.equal(bio.includes("applyInfo"), true);
+	assert.equal(bio.includes("info: VitalBiometric"), true);
+	assert.equal(bio.includes("infoSeq"), true);
+	assert.equal(bio.includes("infoReceivedAt"), true);
+	assert.equal(bio.includes("validateBiometric"), true);
 
 	const store = await readFile(".cool/store/device/index.ts", "utf8");
 	assert.equal(store.includes("readonly biometric"), true);
@@ -3180,6 +3186,12 @@ test("wear location is read from and written to the device as a whole packet", a
 	assert.equal(bio.includes("currentWearLocation"), true);
 	assert.equal(bio.includes("pendingWearLocation"), true);
 	assert.equal(bio.includes("queue("), true);
+
+	// 任何 0x35/0x36 响应都要同步到 biometric，不能只更新 event 层
+	const handler = await readFile(".cool/store/device/event-handler.ts", "utf8");
+	assert.equal(handler.includes("biometric.applyInfo"), true);
+	// 生物识别状态只允许存在 biometric.ts，event-handler 不能再留一份
+	assert.equal(handler.includes("biometricInfo"), false);
 
 	// 页面不再直接落本地，必须走 store 的读写入口。
 	for (const f of [

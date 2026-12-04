@@ -23,7 +23,6 @@ import {
 import type {
 	DeviceControlResult,
 	FirmwareVersion,
-	VitalBiometric,
 	VibrationResult
 } from "../../bluetooth";
 
@@ -58,12 +57,6 @@ export class EventHandler {
 	boomTimestamp = ref<number>(0);
 	/** 0x33/0x34 时戳响应序号（用于连接初始化等待 0x34 回包） */
 	boomTimestampSeq = ref<number>(0);
-	/** 0x35/0x36 生物识别 */
-	biometricInfo = ref<VitalBiometric | null>(null);
-	/** 0x35/0x36 生物识别响应序号（即使内容相同也递增） */
-	biometricInfoSeq = ref<number>(0);
-	/** 0x35/0x36 最近一次生物识别响应到达时间 */
-	biometricInfoReceivedAt = ref<number>(0);
 	/** 0x40 震动马达最后一次响应 */
 	lastVibration = ref<VibrationResult | null>(null);
 	/** 0x41 设备控制最后一次响应 */
@@ -248,10 +241,9 @@ export class EventHandler {
 				break;
 			case BOOM_CMD.SET_BIOMETRIC:
 			case BOOM_CMD.READ_BIOMETRIC:
-				this.biometricInfo.value = parseBiometric(f.v);
-				this.biometricInfoSeq.value = this.biometricInfoSeq.value + 1;
-				this.biometricInfoReceivedAt.value = Date.now();
-				logger.info("bluetooth", "[BOOM] 生物识别:", this.biometricInfo.value);
+				// 唯一数据源在 biometric：这里只解析，序号 / 时间 / 落库都由 applyInfo 负责
+				this.device.biometric.applyInfo(parseBiometric(f.v));
+				logger.info("bluetooth", "[BOOM] 生物识别:", this.device.biometric.info.value);
 				break;
 			case BOOM_CMD.CONTROL_VIBRATION:
 				this.lastVibration.value = parseVibrationResult(f.v);

@@ -1026,15 +1026,17 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 
 | 场景 | 入口 | 行为 |
 | --- | --- | --- |
-| 详情页进入 / 打开选择器 | `device.readWearLocation()` | 0x36 读设备值，成功回写缓存 |
-| 已连接时改位置 | `device.setWearLocation(loc)` | 整包 read-modify-write，设备确认后才更新缓存 |
-| 配对页选位置 | `device.queueWearLocation(loc)` | 设备还没连上，只写缓存 + `pendingWearLocation` |
+| 详情页进入 / 打开选择器 | `device.biometric.readWearLocation()` | 0x36 读设备值，成功回写本地 |
+| 已连接时改位置 | `device.biometric.setWearLocation(loc)` | 整包 read-modify-write，设备确认后才更新本地 |
+| 配对页选位置 | `device.biometric.queue(loc)` | 设备还没连上，只写本地 + `pendingWearLocation` |
 | 连接成功 | `afterConnected` → `biometric.flushPending()` | 补发 pending，失败保留待下次连接 |
 
 ### 14.3 约束
 
+- **任何来源**的 0x35/0x36 响应（测试页、生产读写、设备主动回包）都走 `event-handler → biometric.applyInfo`：完整结构存 `biometric.info`，序号 `infoSeq`、时间 `infoReceivedAt`、位置镜像、storage 全由它更新。`event-handler` 不保留任何生物识别状态，页面显示只认 `biometric`，避免「读到了设备值但界面没变」。
 - 所有 0x35/0x36 走 `scheduler.runManualGattTask`（urgent），与历史读取、校时排同一个队列，不直接抢通道。
-- 本地缓存只跟随设备确认过的值：发送成功但 2.5 秒没回包，按失败处理并回滚，不保留「假成功」。
+- **0x35 写回包不可靠**：实测部分固件写完不回包（2.5s 无响应后连接被断开）。设置后固定 `sleep 150ms → 0x36 读回`，核对 `ppgPosition` 等于目标值才算成功，不拿写回包当唯一依据。
+- 本地缓存只跟随设备核对过的值：读回不一致按失败处理并回滚，不保留「假成功」。
 - `currentWearLocation` 是普通字段，更新后调 `touchState()`，不是 ref。
 - 删除设备时连缓存一起清（storage `device_wear_location`、`currentWearLocation`、`pendingWearLocation`），重新绑定从设备值重新读。
 - 默认值 0（手腕），与协议一致；`normalizeWearLocation` 只接受协议值和数字字符串，不做旧中文值兼容。

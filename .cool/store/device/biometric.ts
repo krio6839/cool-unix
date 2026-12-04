@@ -1,4 +1,6 @@
+import { ref } from "vue";
 import { sleepTimeout, storage } from "../../utils";
+import { t } from "../../locale";
 import { logger } from "../../service/logger";
 import { PPG_POSITION_OPTIONS } from "../../bluetooth/boom-constants";
 import type { PpgPositionOption, PpgPositionValue, VitalBiometric } from "../../bluetooth/boom-types";
@@ -44,10 +46,54 @@ export function getWearLocationOptions(): WearLocationOption[] {
 	return PPG_POSITION_OPTIONS.slice();
 }
 
+/* ===== 生物识别：默认值 / 范围校验（状态说明.txt 2.1.1） ===== */
+
+/** 协议默认值：体重/身高是 ×100 的原始值 */
+export function createDefaultBiometric(): VitalBiometric {
+	return {
+		gender: 0,
+		weight: 7000,
+		height: 18000,
+		age: 20,
+		ppgPosition: DEFAULT_WEAR_LOCATION,
+		bhr: 60
+	};
+}
+
+export type BiometricValidation = {
+	ok: boolean;
+	message: string;
+};
+
+/** 整包写入前校验；message 直接给用户看 */
+export function validateBiometric(info: VitalBiometric): BiometricValidation {
+	if (info.gender != 0 && info.gender != 1) {
+		return { ok: false, message: t("性别无效") };
+	}
+	if (Number.isNaN(info.weight) || info.weight < 1000 || info.weight > 65000) {
+		return { ok: false, message: t("体重需 1000~65000") };
+	}
+	if (Number.isNaN(info.height) || info.height < 10000 || info.height > 28000) {
+		return { ok: false, message: t("身高需 10000~28000") };
+	}
+	if (Number.isNaN(info.age) || info.age < 10 || info.age > 99) {
+		return { ok: false, message: t("年龄需 10~99") };
+	}
+	if (Number.isNaN(info.bhr) || info.bhr < 28 || info.bhr > 240) {
+		return { ok: false, message: t("BHR 需 28~240") };
+	}
+	if (isValidWearLocation(info.ppgPosition) == false) {
+		return { ok: false, message: t("佩戴位置无效") };
+	}
+	return { ok: true, message: "" };
+}
+
 /* ===== 0x35 / 0x36 整包读写 ===== */
 
 const RESPONSE_TIMEOUT_MS = 2500;
 const POLL_INTERVAL_MS = 150;
+/** 0x35 写回包等待：固件有时回、有时不回，短等一下就转读回核对 */
+const WRITE_CONFIRM_TIMEOUT_MS = 800;
 
 export function sameBiometric(a: VitalBiometric | null, b: VitalBiometric): boolean {
 	if (a == null) return false;
@@ -76,13 +122,13 @@ export async function waitBiometricResponse(
 	//#ifndef H5
 	const start = Date.now();
 	while (Date.now() - start < timeoutMs) {
-		const current = device.event.biometricInfo.value;
+		const current = device.biometric.info.value;
 		if (current != null) {
 			if (expected != null && sameBiometric(current, expected)) return current;
 			if (
 				expected == null &&
-				(device.event.biometricInfoSeq.value > beforeSeq ||
-					device.event.biometricInfoReceivedAt.value >= sentAt)
+				(device.biometric.infoSeq.value > beforeSeq ||
+					device.biometric.infoReceivedAt.value >= sentAt)
 			) {
 				return current;
 			}
@@ -102,11 +148,18 @@ export async function waitBiometricResponse(
 export class DeviceBiometric {
 	private device: Device;
 
+	/** 最近一次 0x35/0x36 响应的完整结构；唯一数据源 */
+	info = ref<VitalBiometric | null>(null);
+	/** 响应序号（即使内容相同也递增） */
+	infoSeq = ref<number>(0);
+	/** 最近一次响应到达时间 */
+	infoReceivedAt = ref<number>(0);
+
 	/** 设备佩戴位置的本地镜像；未连接 / 读失败时用于展示 */
 	currentWearLocation: WearLocation = DEFAULT_WEAR_LOCATION;
 	/** 配对页在设备未连接时选的位置，连上后补发；只放内存 */
 	pendingWearLocation: WearLocation | null = null;
-	/** 本次连接建立时间（ms）；早于它的 biometricInfo 是上次连接留下的旧值 */
+	/** 本次连接建立时间（ms）；早于它的响应是上次连接留下的旧值 */
 	private connectedAt: number = 0;
 
 	constructor(device: Device) {
@@ -124,9 +177,30 @@ export class DeviceBiometric {
 
 	/** 删除设备：缓存一起清，下次绑定从设备值重新读 */
 	clear(): void {
+		this.info.value = null;
+		this.infoSeq.value = 0;
+		this.infoReceivedAt.value = 0;
 		this.currentWearLocation = DEFAULT_WEAR_LOCATION;
 		this.pendingWearLocation = null;
 		storage.remove(KEY_WEAR_LOCATION);
+	}
+
+	/**
+	 * 唯一写入口：任何来源的 0x35/0x36 响应都落到这里。
+	 *
+	 * 测试页、生产读写、设备主动回包走的是同一条 notify，这里不接的话，
+	 * 「读到了设备值但 App 显示没变」就会发生。
+	 */
+	applyInfo(info: VitalBiometric | null): void {
+		if (info == null) return;
+		this.info.value = info;
+		this.infoSeq.value = this.infoSeq.value + 1;
+		this.infoReceivedAt.value = Date.now();
+		if (isValidWearLocation(info.ppgPosition)) {
+			this.currentWearLocation = info.ppgPosition;
+			storage.set(KEY_WEAR_LOCATION, info.ppgPosition, 0);
+		}
+		this.device.touchState();
 	}
 
 	/** 连接建立：上次连接留下的 0x35/0x36 缓存不能再用 */
@@ -134,10 +208,20 @@ export class DeviceBiometric {
 		this.connectedAt = Date.now();
 	}
 
-	/** 写本地镜像（设备确认后调用） */
+	/** 写本地镜像（H5 / 配对暂存用；设备响应统一走 applyInfo） */
 	cache(location: WearLocation): void {
 		const normalized = normalizeWearLocation(location);
 		this.currentWearLocation = normalized;
+		if (this.info.value != null) {
+			this.info.value = {
+				gender: this.info.value.gender,
+				weight: this.info.value.weight,
+				height: this.info.value.height,
+				age: this.info.value.age,
+				ppgPosition: normalized,
+				bhr: this.info.value.bhr
+			};
+		}
 		storage.set(KEY_WEAR_LOCATION, normalized, 0);
 		this.device.touchState();
 	}
@@ -159,7 +243,7 @@ export class DeviceBiometric {
 			}
 		);
 		if (ok == false) return null;
-		return this.device.event.biometricInfo.value;
+		return this.info.value;
 		//#endif
 		return null;
 	}
@@ -175,7 +259,7 @@ export class DeviceBiometric {
 			}
 		);
 		if (ok == false) return null;
-		return this.device.event.biometricInfo.value;
+		return this.info.value;
 		//#endif
 		return null;
 	}
@@ -199,9 +283,19 @@ export class DeviceBiometric {
 					ppgPosition: location,
 					bhr: base.bhr
 				};
-				const confirmed = await this.writeOnce(req);
-				if (confirmed == null) return false;
-				this.cache(location);
+				const beforeSeq = this.infoSeq.value;
+				const sentAt = Date.now();
+				const sent = await this.device.protocol.setBiometric(req);
+				if (sent == false) return false;
+				// 固件回包不稳定：先短等写回包，没回再读回核对。
+				// 只读回的话，写回包已确认、但读回偶发无响应时会被误判失败。
+				// 写回包只要 ppgPosition 对上就算成功，不要求其它字段全等（设备可能归一化）
+				const confirmed = await this.waitResponse(beforeSeq, sentAt, null, WRITE_CONFIRM_TIMEOUT_MS);
+				if (confirmed == null || confirmed.ppgPosition != location) {
+					const readback = await this.readOnce();
+					if (readback == null || readback.ppgPosition != location) return false;
+				}
+				// 写回包或读回响应都会走 event-handler → applyInfo，本地位置已同步
 				// 只清掉本次写成功的那条暂存；期间用户又选了新值就留着，别把新选择顶掉。
 				const pendingNow = this.pendingWearLocation;
 				if (pendingNow != null && pendingNow == location) {
@@ -225,9 +319,8 @@ export class DeviceBiometric {
 			"wear-location:read",
 			async (): Promise<boolean> => {
 				const info = await this.readOnce();
-				if (info == null || isValidWearLocation(info.ppgPosition) == false) return false;
-				this.cache(info.ppgPosition);
-				return true;
+				// 响应已由 event-handler → applyInfo 落库，这里只判断是否读到合法值
+				return info != null && isValidWearLocation(info.ppgPosition);
 			}
 		);
 		if (ok == false) return null;
@@ -269,8 +362,8 @@ export class DeviceBiometric {
 	 */
 	private async ensureOnce(): Promise<VitalBiometric | null> {
 		//#ifndef H5
-		const info = this.device.event.biometricInfo.value;
-		const receivedAt = this.device.event.biometricInfoReceivedAt.value;
+		const info = this.info.value;
+		const receivedAt = this.infoReceivedAt.value;
 		if (info != null && receivedAt > 0 && receivedAt >= this.connectedAt) {
 			return info;
 		}
@@ -281,7 +374,7 @@ export class DeviceBiometric {
 
 	private async readOnce(): Promise<VitalBiometric | null> {
 		//#ifndef H5
-		const beforeSeq = this.device.event.biometricInfoSeq.value;
+		const beforeSeq = this.infoSeq.value;
 		const sentAt = Date.now();
 		const sent = await this.device.protocol.readBiometric();
 		if (sent == false) return null;
@@ -292,7 +385,7 @@ export class DeviceBiometric {
 
 	private async writeOnce(info: VitalBiometric): Promise<VitalBiometric | null> {
 		//#ifndef H5
-		const beforeSeq = this.device.event.biometricInfoSeq.value;
+		const beforeSeq = this.infoSeq.value;
 		const sentAt = Date.now();
 		const sent = await this.device.protocol.setBiometric(info);
 		if (sent == false) return null;

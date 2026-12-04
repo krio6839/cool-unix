@@ -38,14 +38,16 @@ export type {
 	DeviceStatus
 } from "./types/device-state-types";
 export type { BroadcastDebugInfo } from "./types/broadcast-types";
-export type { WearLocation, WearLocationOption } from "./biometric";
+export type { BiometricValidation, WearLocation, WearLocationOption } from "./biometric";
 export {
+	createDefaultBiometric,
 	DEFAULT_WEAR_LOCATION,
 	getWearLocationLabel,
 	getWearLocationOptions,
 	isValidWearLocation,
 	normalizeWearLocation,
 	sameBiometric,
+	validateBiometric,
 	waitBiometricResponse
 } from "./biometric";
 export { DeviceStatusEnum } from "./types/device-state-types";

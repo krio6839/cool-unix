@@ -236,7 +236,7 @@ import type {
 	VitalDataQueryResponse
 } from "@/.cool";
 import { useUi } from "@/uni_modules/cool-ui";
-import { waitBiometricResponse } from "@/.cool/store/device";
+import { validateBiometric, waitBiometricResponse } from "@/.cool/store/device";
 import type { VitalAutoReadResult } from "@/.cool/store/device/history-reader";
 import { buildVitalHistoryCsv } from "@/.cool/bluetooth/history/export";
 import { historyBaseline } from "@/.cool/bluetooth/history/baseline";
@@ -574,7 +574,7 @@ const fwText = computed<string>(() => {
 });
 
 const bioText = computed<string>(() => {
-	const b = deviceStore.event.biometricInfo.value;
+	const b = deviceStore.biometric.info.value;
 	if (b == null) return "-";
 	return formatBiometric(b);
 });
@@ -1169,36 +1169,21 @@ async function submitForm(): Promise<void> {
 			break;
 		}
 		case "0x35": {
-			const w = parseInt(formWeight.value, 10);
-			const h = parseInt(formHeight.value, 10);
-			const a = parseInt(formAge.value, 10);
-			const b = parseInt(formBhr.value, 10);
-			if (Number.isNaN(w) || w < 1000 || w > 65000) {
-				ui.showToast({ message: t("体重需 1000~65000"), type: "error" });
-				return;
-			}
-			if (Number.isNaN(h) || h < 10000 || h > 28000) {
-				ui.showToast({ message: t("身高需 10000~28000"), type: "error" });
-				return;
-			}
-			if (Number.isNaN(a) || a < 10 || a > 99) {
-				ui.showToast({ message: t("年龄需 10~99"), type: "error" });
-				return;
-			}
-			if (Number.isNaN(b) || b < 28 || b > 240) {
-				ui.showToast({ message: t("BHR 需 28~240"), type: "error" });
-				return;
-			}
 			const req: VitalBiometric = {
 				gender: formGender.value,
-				weight: w,
-				height: h,
-				age: a,
+				weight: parseInt(formWeight.value, 10),
+				height: parseInt(formHeight.value, 10),
+				age: parseInt(formAge.value, 10),
 				ppgPosition: formPpgPosition.value,
-				bhr: b
+				bhr: parseInt(formBhr.value, 10)
 			};
+			const validation = validateBiometric(req);
+			if (validation.ok == false) {
+				ui.showToast({ message: validation.message, type: "error" });
+				return;
+			}
 			const ok = await runQueuedGattCommand(cmd, async (): Promise<boolean> => {
-				const beforeSeq = deviceStore.event.biometricInfoSeq.value;
+				const beforeSeq = deviceStore.biometric.infoSeq.value;
 				const sentAt = Date.now();
 				ui.showToast({ message: t("0x35 发送..."), type: "warn" });
 				const ok = await deviceStore.protocol.setBiometric(req);
@@ -1433,7 +1418,7 @@ async function testReadTimestamp(): Promise<void> {
 async function testReadBiometric(): Promise<void> {
 	const cmd = "0x36";
 	await runQueuedGattCommand(cmd, async (): Promise<boolean> => {
-		const beforeSeq = deviceStore.event.biometricInfoSeq.value;
+		const beforeSeq = deviceStore.biometric.infoSeq.value;
 		const sentAt = Date.now();
 		ui.showToast({ message: t("0x36 发送..."), type: "warn" });
 		const ok = await deviceStore.protocol.readBiometric();
