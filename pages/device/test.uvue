@@ -693,7 +693,7 @@ function getResp(cmd: string): string {
 const protocolReady = computed<boolean>(() => {
 	deviceStore.stateVersion.value;
 	return (
-		deviceStore.status.value == "CONNECTED" &&
+		deviceStore.state.phase.value == "CONNECTED" &&
 		deviceStore.protocol.writeCharUuid != "" &&
 		deviceStore.protocol.notifyCharUuid != ""
 	);
@@ -705,7 +705,7 @@ const protocolReadyText = computed<string>(() => {
 		return `${t("GATT 任务执行中")}: ${deviceStore.getGattTaskName()}`;
 	}
 	if (deviceStore.boundDeviceId == "") return t("未绑定设备，无法执行 GATT 命令");
-	if (deviceStore.status.value != "CONNECTED") return t("设备未连接，测试命令暂不可用");
+	if (deviceStore.state.phase.value != "CONNECTED") return t("设备未连接，测试命令暂不可用");
 	if (deviceStore.protocol.writeCharUuid == "") return t("未发现写入特征，请重新连接设备");
 	if (deviceStore.protocol.notifyCharUuid == "") return t("未发现通知特征，请重新连接设备");
 	return t("协议已就绪，可以发送测试命令");

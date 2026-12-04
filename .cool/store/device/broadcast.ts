@@ -408,13 +408,13 @@ export class DeviceBroadcast {
 	}
 
 	private reportBroadcastUnavailableAfterHardRecovery(reason: string): void {
-		if (this.device.errorMessage.value != BROADCAST_RECOVERY_ERROR_TEXT) {
+		if (this.device.state.error.value != BROADCAST_RECOVERY_ERROR_TEXT) {
 			logger.warn(
 				"bluetooth",
 				`[BOOM-ADV] 重建扫描栈后仍未收到有效绑定广播: reason=${reason}`
 			);
 		}
-		this.device.errorMessage.value = BROADCAST_RECOVERY_ERROR_TEXT;
+		this.device.state.setError(BROADCAST_RECOVERY_ERROR_TEXT);
 		this.device.touchState();
 	}
 
@@ -427,8 +427,8 @@ export class DeviceBroadcast {
 		}
 		this.consecutiveBroadcastRestartCount = 0;
 		this.hardRecoveryPendingValidation = false;
-		if (this.device.errorMessage.value == BROADCAST_RECOVERY_ERROR_TEXT) {
-			this.device.errorMessage.value = "";
+		if (this.device.state.error.value == BROADCAST_RECOVERY_ERROR_TEXT) {
+			this.device.state.clearError();
 			this.device.touchState();
 		}
 	}

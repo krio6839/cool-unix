@@ -719,7 +719,7 @@ test("a new device second is accepted even when its scan callback arrives within
 		currentDeviceId: "",
 		realtime: { value: null },
 		broadcastDebug: { value: null },
-		errorMessage: { value: "" },
+		state: { error: { value: "" } },
 		tick: { poke() {} },
 		scheduler: { enqueueReadEvent() {}, enqueueTimeSync() {}, enqueueEventBackfill: () => false },
 		connection: { restartBoundBroadcastScan() {} },
@@ -2776,7 +2776,7 @@ test("scheduler keeps automatic work queued when the initial protocol probe fail
 				healthy++;
 			}
 		},
-		errorMessage: { value: "" }
+		state: { error: { value: "" } }
 	};
 	const scheduler = new DeviceGattScheduler(device);
 	scheduler.enqueueHistoryRepair("timer");
@@ -2840,7 +2840,7 @@ test("scheduler clears device failures only after a fully responsive flush", asy
 				synced++;
 			}
 		},
-		errorMessage: { value: "" }
+		state: { error: { value: "" } }
 	};
 	const scheduler = new DeviceGattScheduler(device);
 	scheduler.enqueueHistoryRepair("timer");
@@ -2982,7 +2982,7 @@ test("a backfilled event read runs without a broadcast to push it", async (t) =>
 			},
 			formatEventAutoBrief: () => ""
 		},
-		errorMessage: { value: "" }
+		state: { error: { value: "" } }
 	};
 	const scheduler = new DeviceGattScheduler(device);
 	// 入队不在这里自动 flush（否则会与下面的显式 flush 并发）：只验证队列内容。
@@ -3202,4 +3202,17 @@ test("wear location is read from and written to the device as a whole packet", a
 		const src = await readFile(f, "utf8");
 		assert.equal(src.includes("saveWearLocation"), false, `${f} 仍直接写本地佩戴位置`);
 	}
+});
+
+test("device phase lives in DeviceState and pages use derived checks", async () => {
+	const state = await readFile(".cool/store/device/state.ts", "utf8");
+	assert.equal(state.includes("isPairingFlow"), true);
+	assert.equal(state.includes("isGattConnected"), true);
+	assert.equal(state.includes("hasError"), true);
+
+	const page = await readFile("pages/device/index.uvue", "utf8");
+	assert.equal(page.includes("deviceStore.status"), false);
+	assert.equal(page.includes("deviceStore.state.isPairingFlow"), true);
+	// 已绑定设备不显示「去配对」，也不进配对页
+	assert.equal(page.includes("deviceStore.state.isBound() == false"), true);
 });

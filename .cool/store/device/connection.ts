@@ -11,7 +11,9 @@
 
 import { t } from "../../locale";
 import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
-import type { ConnectModeReason, ScanPurpose } from "./types/device-state-types";
+import type { ScanPurpose } from "./state";
+
+export type ConnectModeReason = "scheduler" | "unbind";
 import { BOOM_GATT_SERVICE_UUID, bluetoothUploader } from "../../bluetooth";
 
 //#ifndef H5
@@ -60,7 +62,6 @@ export class DeviceConnection {
 	private _initBluetoothPromise: Promise<void> | null = null;
 	private _isInitializingConnectedDevice: boolean = false;
 	private _initializeConnectedDevicePromise: Promise<boolean> | null = null;
-	private _scanPurpose: ScanPurpose = "none";
 	private _isSearching: boolean = false;
 	private _adapterStateListening: boolean = false;
 	private _connectionStateListening: boolean = false;
@@ -130,32 +131,32 @@ export class DeviceConnection {
 				"蓝牙适配器状态变化",
 				`available=${res.available}, discovering=${res.discovering}`
 			);
-			this.device.discovering = res.discovering;
-			if (this.device.available == res.available) return;
-			this.device.available = res.available;
+			this.device.state.setDiscovering(res.discovering);
+			if (this.device.state.available.value == res.available) return;
+			this.device.state.setAvailable(res.available);
 			this.device.touchState();
 			if (res.available == false) {
 				// 蓝牙关闭：清理状态
 				logger.warn("bluetooth", "蓝牙已关闭");
-				this.device.status.value = "UNPAIRED";
-				this.device.errorMessage.value = t("蓝牙未开启");
+				this.device.state.set("UNPAIRED", "connection");
+				this.device.state.setError(t("蓝牙未开启"));
 			} else {
 				// 蓝牙开启：只自动恢复已绑定设备的广播扫描；未绑定时等待用户主动开始配对
 				logger.info("bluetooth", "蓝牙已开启");
 				if (this._adapterResetting == true) {
 					logger.info("bluetooth", "[SCAN] 适配器重置中，跳过状态回调自动扫描");
-					this.device.errorMessage.value = "";
+					this.device.state.clearError();
 					return;
 				}
 				if (this.device.boundDeviceId == "") {
-					this.device.status.value = "UNPAIRED";
+					this.device.state.set("UNPAIRED", "connection");
 					this.device.touchState();
 				} else if (this.device.isDeletingDevice == true) {
 					logger.info("bluetooth", "[DEVICE] 删除设备中，跳过蓝牙开启后的自动扫描");
 				} else if (this.device.currentDeviceId == "") {
 					this.startBoundBroadcastScanSafely("adapter available");
 				}
-				this.device.errorMessage.value = "";
+				this.device.state.clearError();
 			}
 		});
 		//#endif
@@ -209,24 +210,24 @@ export class DeviceConnection {
 			logger.info("bluetooth", "[SCAN] 删除设备中，跳过绑定广播扫描");
 			return false;
 		}
-		if (this._isSearching == true && this._scanPurpose == "boundBroadcast") {
+		if (this._isSearching == true && this.device.state.scanPurpose.value == "boundBroadcast") {
 			logger.info("bluetooth", "[SCAN] 绑定广播扫描已在进行,跳过重复启动");
 			return true;
 		}
 		await this.stopBluetoothSearch();
 		if (this.device.boundDeviceId == "") return false;
-		if (this.device.available == false) {
+		if (this.device.state.available.value == false) {
 			try {
 				await openAdapter();
-				this.device.available = true;
+				this.device.state.setAvailable(true);
 				this.device.touchState();
 			} catch (e) {
 				logger.warn("bluetooth", "[SCAN] 启动绑定广播扫描前打开蓝牙适配器失败:", e);
 				return false;
 			}
 		}
-		this.device.status.value = "SEARCHING";
-		this.device.errorMessage.value = "";
+		this.device.state.set("SEARCHING", "scan");
+		this.device.state.clearError();
 		const deviceName = this.device.getDisplayDeviceName();
 		bluetoothUploader.setDeviceInfo(deviceName, this.device.boundDeviceId);
 		const ok = await this.startScan("boundBroadcast");
@@ -241,11 +242,11 @@ export class DeviceConnection {
 		const boundId = this.device.boundDeviceId;
 		if (boundId == "") return false;
 		const gattBusy = this.device.isGattTaskBusy();
-		const scanning = this._isSearching == true && this._scanPurpose == "boundBroadcast";
-		const discovering = this.device.discovering;
+		const scanning = this._isSearching == true && this.device.state.scanPurpose.value == "boundBroadcast";
+		const discovering = this.device.state.discovering.value;
 		logger.info(
 			"bluetooth",
-			`[SCAN] 检查绑定广播扫描: reason=${reason}, bound=${boundId}, scanning=${scanning}, purpose=${this._scanPurpose}, current=${this.device.currentDeviceId}, gattBusy=${gattBusy}, discovering=${discovering}`
+			`[SCAN] 检查绑定广播扫描: reason=${reason}, bound=${boundId}, scanning=${scanning}, purpose=${this.device.state.scanPurpose.value}, current=${this.device.currentDeviceId}, gattBusy=${gattBusy}, discovering=${discovering}`
 		);
 		if (this.device.currentDeviceId != "") return false;
 		if (this.device.isDeletingDevice == true) return false;
@@ -321,8 +322,8 @@ export class DeviceConnection {
 			this.device.event.onCharacteristicValueChange(true);
 			await sleepTimeout(500);
 			await openAdapter();
-			this.device.available = true;
-			this.device.discovering = false;
+			this.device.state.setAvailable(true);
+			this.device.state.setDiscovering(false);
 			this.device.touchState();
 		} catch (e) {
 			logger.warn("bluetooth", "[SCAN] 重建蓝牙扫描栈失败:", e);
@@ -342,7 +343,7 @@ export class DeviceConnection {
 		}
 		this.device.currentDeviceId = deviceId;
 		this.device.currentDeviceName = displayName;
-		this.device.status.value = "CONNECTED";
+		this.device.state.set("CONNECTED", "connected");
 		await this.device.saveBoundDevice(deviceId, displayName);
 		bluetoothUploader.setDeviceInfo(displayName, deviceId);
 		this.device.touchState();
@@ -398,8 +399,8 @@ export class DeviceConnection {
 	 * - boundBroadcast: 已绑定设备广播扫描，只解析绑定设备 0x50
 	 */
 	startPairingScan(): Promise<boolean> {
-		this.device.status.value = "SEARCHING";
-		this.device.errorMessage.value = "";
+		this.device.state.set("SEARCHING", "scan");
+		this.device.state.clearError();
 		return this.startScan("pairing");
 	}
 
@@ -408,14 +409,14 @@ export class DeviceConnection {
 		logger.info("bluetooth", "[SCAN] 开始扫描", `purpose=${purpose}`);
 		//#ifndef H5
 		if (this._isSearching == true) {
-			if (this._scanPurpose == purpose) {
+			if (this.device.state.scanPurpose.value == purpose) {
 				logger.info("bluetooth", "[SCAN] 当前扫描已在进行,跳过");
 				return true;
 			}
 			await this.stopBluetoothSearch();
 		}
 		this._isSearching = true;
-		this._scanPurpose = purpose;
+		this.device.state.setScanPurpose(purpose);
 		this._scanStarting = true;
 		this.device.broadcast.setBoundBroadcastScanning(purpose == "boundBroadcast");
 
@@ -443,8 +444,8 @@ export class DeviceConnection {
 				ok = await this.hardRecoverAndStartScan(purpose, "startDiscovery failed");
 			}
 			if (ok == false) {
-				this.device.status.value = "UNPAIRED";
-				this.device.errorMessage.value = t("搜索设备失败,请检查蓝牙和位置权限");
+				this.device.state.set("UNPAIRED", "connection");
+				this.device.state.setError(t("搜索设备失败,请检查蓝牙和位置权限"));
 				this.markScanIdle();
 				offDeviceFound();
 				logger.error("bluetooth", "[SCAN] 扫描启动失败", `purpose=${purpose}`);
@@ -453,7 +454,7 @@ export class DeviceConnection {
 			logger.info("bluetooth", "[SCAN] 扫描已启动", `purpose=${purpose}`);
 			// 主动置真：个别机型不回调适配器状态，若只依赖回调，`discovering` 会一直是
 			// false，心跳每分钟都判定「系统没在扫」并重启一次。
-			this.device.discovering = true;
+			this.device.state.setDiscovering(true);
 			this._lastScanStartedAt = Date.now();
 			if (purpose != "boundBroadcast") {
 				this._schedulePairingScanTimeout();
@@ -482,13 +483,13 @@ export class DeviceConnection {
 			await stopDiscovery();
 			offDeviceFound();
 			this._isSearching = false;
-			this._scanPurpose = "none";
+			this.device.state.setScanPurpose("none");
 			this.device.broadcast.markScanStopped();
 			await this.resetAdapterBeforeBroadcastScan(reason);
 			await sleepTimeout(DeviceConnection.BOUND_BROADCAST_RESTART_DELAY_MS);
 
 			this._isSearching = true;
-			this._scanPurpose = purpose;
+			this.device.state.setScanPurpose(purpose);
 			this.device.broadcast.setBoundBroadcastScanning(purpose == "boundBroadcast");
 			offDeviceFound();
 			onDeviceFound((devices) => {
@@ -497,7 +498,7 @@ export class DeviceConnection {
 			const ok = await startDiscovery(this.getScanFilterDeviceId(purpose));
 			if (ok == true) {
 				logger.info("bluetooth", `[SCAN] 硬恢复后扫描已启动,purpose=${purpose}`);
-				this.device.discovering = true;
+				this.device.state.setDiscovering(true);
 				this._lastScanStartedAt = Date.now();
 				return true;
 			}
@@ -518,7 +519,7 @@ export class DeviceConnection {
 
 	private handleScannedDevices(devices: DeviceInfo[]): void {
 		//#ifndef H5
-		if (this._scanPurpose == "boundBroadcast") {
+		if (this.device.state.scanPurpose.value == "boundBroadcast") {
 			this.device.broadcast.handleBoundDeviceList(devices);
 			return;
 		}
@@ -596,18 +597,18 @@ export class DeviceConnection {
 	 * 已经弹出单设备列表时，超时只在发现多台设备后刷新，避免同一台设备重复刷新弹窗。
 	 */
 	private async _handlePairingScanTimeout(): Promise<void> {
-		const mode = this._scanPurpose;
+		const mode = this.device.state.scanPurpose.value;
 		const count = this.device.devices.length;
 		logger.info("bluetooth", `[SCAN] 配对扫描结束,mode=${mode},共发现 ${count} 个目标设备`);
 		await this.stopBluetoothSearch();
 
 		if (count == 0) {
-			this.device.status.value = "UNPAIRED";
-			this.device.errorMessage.value = t("未找到设备,请确认设备已开机且在范围内");
+			this.device.state.set("UNPAIRED", "connection");
+			this.device.state.setError(t("未找到设备,请确认设备已开机且在范围内"));
 			return;
 		}
 
-		this.device.status.value = "PAIRING";
+		this.device.state.set("PAIRING", "pairing");
 		this.device.touchState();
 		const shouldRefreshPicker = this._pairingPickerVisible == false || count > 1;
 		if (shouldRefreshPicker == false) {
@@ -636,8 +637,8 @@ export class DeviceConnection {
 	/** 底层扫描生命周期只在 connection 收口，页面和 broadcast 不直接改扫描状态。 */
 	private markScanIdle(): void {
 		this._isSearching = false;
-		this._scanPurpose = "none";
-		this.device.discovering = false;
+		this.device.state.setScanPurpose("none");
+		this.device.state.setDiscovering(false);
 		this.device.broadcast.markScanStopped();
 	}
 
@@ -647,8 +648,8 @@ export class DeviceConnection {
 		});
 		this._pairingPickerVisible = false;
 		this.device.devices = [];
-		this.device.status.value = "UNPAIRED";
-		this.device.errorMessage.value = t("已取消,请重新配对");
+		this.device.state.set("UNPAIRED", "connection");
+		this.device.state.setError(t("已取消,请重新配对"));
 		this.device.touchState();
 	}
 
@@ -662,7 +663,7 @@ export class DeviceConnection {
 	async connectToDevice(deviceId: string, deviceName?: string): Promise<void> {
 		const ok = await this.connectToDeviceWithTimeout(deviceId, deviceName ?? "", 100000);
 		if (ok == false) {
-			this.device.status.value = "PAIRING";
+			this.device.state.set("PAIRING", "pairing");
 		}
 	}
 
@@ -671,7 +672,7 @@ export class DeviceConnection {
 		deviceName: string,
 		timeoutMs: number
 	): Promise<boolean> {
-		this.device.status.value = "SEARCHING";
+		this.device.state.set("SEARCHING", "scan");
 		const shouldRequestBackgroundAccess = this.device.boundDeviceId == "";
 		logger.info("bluetooth", "[BOOM] 开始连接设备", `${deviceId}, timeout=${timeoutMs}`);
 		//#ifndef H5
@@ -697,7 +698,7 @@ export class DeviceConnection {
 		if (shouldRequestBackgroundAccess == true) {
 			this.requestBackgroundBluetoothAccessAfterFirstBind();
 		}
-		logger.info("bluetooth", "设备连接状态", this.device.status.value);
+		logger.info("bluetooth", "设备连接状态", this.device.state.phase.value);
 		return true;
 	}
 
@@ -719,8 +720,8 @@ export class DeviceConnection {
 			await this.disconnectStaleConnection();
 		}
 
-		this.device.status.value = "SEARCHING";
-		this.device.errorMessage.value = "";
+		this.device.state.set("SEARCHING", "scan");
+		this.device.state.clearError();
 
 		//#ifndef H5
 		let connectId = boundId;
@@ -835,8 +836,8 @@ export class DeviceConnection {
 				}
 			}
 			if (hasBoom == false) {
-				this.device.status.value = "UNPAIRED";
-				this.device.errorMessage.value = t("非 BOOM 设备，请检查");
+				this.device.state.set("UNPAIRED", "connection");
+				this.device.state.setError(t("非 BOOM 设备，请检查"));
 				logger.error("bluetooth", "非 BOOM 设备，请检查", deviceId);
 				return;
 			}
@@ -844,7 +845,7 @@ export class DeviceConnection {
 			await this.device.protocol.enableNotify();
 			await sleepTimeout(200);
 
-			this.device.status.value = "CONNECTED";
+			this.device.state.set("CONNECTED", "connected");
 			// 标记本次连接起点：上一次连接留下的 0x35/0x36 缓存不能再用。
 			this.device.biometric.markConnected();
 			this.device.touchState();
@@ -919,7 +920,7 @@ export class DeviceConnection {
 		return (
 			this._isSwitchingToBroadcastMode == true ||
 			this._ignoreConnectionStateChange == true ||
-			this._scanPurpose == "boundBroadcast"
+			this.device.state.scanPurpose.value == "boundBroadcast"
 		);
 	}
 
@@ -970,7 +971,7 @@ export class DeviceConnection {
 
 	/** 内部：清空连接相关字段 */
 	_resetConnectionState(): void {
-		this.device.status.value = "UNPAIRED";
+		this.device.state.set("UNPAIRED", "connection");
 		this.device.currentDeviceId = "";
 		this.device.currentDeviceName = "";
 		this.device.isDeviceInitialized = false;

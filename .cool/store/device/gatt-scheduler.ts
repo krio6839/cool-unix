@@ -406,7 +406,7 @@ export class DeviceGattScheduler {
 
 	private shouldRestoreBroadcast(): boolean {
 		if (this.device.boundDeviceId == "") return false;
-		if (this.device.errorMessage.value.indexOf("设备时间异常") >= 0) {
+		if (this.device.state.error.value.indexOf("设备时间异常") >= 0) {
 			return false;
 		}
 		return true;

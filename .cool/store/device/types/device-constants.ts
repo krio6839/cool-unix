@@ -1,7 +1,7 @@
 /**
  * 设备层常量。
  *
- * 单独一个文件、不放 `device-state-types.ts`：那里有 `enum`，测试加载器只做类型剥离，
+ * 单独一个文件、不和其它类型混放：测试加载器只做类型剥离，
  * 碰到 enum 会直接报 `TypeScript enum is not supported in strip-only mode`。
  */
 

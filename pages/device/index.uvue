@@ -33,7 +33,7 @@
 		<!-- 已连接状态 -->
 		<!-- #ifndef H5 -->
 		<DeviceHealthWarning></DeviceHealthWarning>
-		<view v-show="isConnected" class="flex-1">
+		<view v-show="showConnectedState" class="flex-1">
 			<ConnectedState
 				:connectedDeviceName="connectedDeviceName"
 				@click="handleConfirmClick"
@@ -48,7 +48,7 @@
 		<!-- 错误提示 -->
 		<view v-show="hasDeviceError" class="flex-1 flex flex-col items-center justify-center px-8">
 			<cl-text color="red" :size="16" class="mb-4">
-				{{ deviceStore.errorMessage.value }}
+				{{ deviceStore.state.error.value }}
 			</cl-text>
 			<cl-button type="primary" color="#000" rounded @tap="retry">
 				{{ t("重试") }}
@@ -103,23 +103,31 @@ onBackPress(() => {
 });
 
 const isConnected = computed<boolean>(() => {
-	return deviceStore.status.value == "CONNECTED";
+	return deviceStore.state.isGattConnected();
 });
 
 const isSearching = computed<boolean>(() => {
-	return deviceStore.status.value == "SEARCHING";
+	// 只有首次配对扫描才显示「搜索中」；绑定后广播扫描不算
+	return deviceStore.state.scanPurpose.value == "pairing";
 });
 
 const isPairingOrSearching = computed<boolean>(() => {
-	return deviceStore.status.value == "PAIRING" || deviceStore.status.value == "SEARCHING";
+	// 已绑定设备永远不进配对流程，避免广播模式被误判成「产品配对」
+	return deviceStore.state.isPairingFlow();
 });
 
 const hasDeviceError = computed<boolean>(() => {
-	return deviceStore.errorMessage.value != "";
+	return deviceStore.state.hasError();
+});
+
+// 已绑定但 GATT 未连接（广播模式）时也展示设备详情，而不是配对页
+const showConnectedState = computed<boolean>(() => {
+	return deviceStore.state.isGattConnected() || deviceStore.state.isBound();
 });
 
 const showUnpairedState = computed<boolean>(() => {
 	return (
+		deviceStore.state.isBound() == false &&
 		isConnected.value == false &&
 		isPairingOrSearching.value == false &&
 		hasDeviceError.value == false
@@ -127,7 +135,7 @@ const showUnpairedState = computed<boolean>(() => {
 });
 
 const titleText = computed(() => {
-	if (isConnected.value == true) {
+	if (showConnectedState.value == true) {
 		return t("设备详情");
 	} else if (isPairingOrSearching.value == true) {
 		return t("产品配对");
@@ -146,7 +154,7 @@ async function enterPairingMode() {
 	isPreparingPairing.value = true;
 	try {
 		// UTS:显式比较 boolean,避免隐式布尔
-		if (deviceStore.available == false) {
+		if (deviceStore.state.available.value == false) {
 			await deviceStore.connection.initBluetooth();
 		}
 		if (deviceStore.boundDeviceId == "") {

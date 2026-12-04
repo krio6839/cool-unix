@@ -133,7 +133,7 @@ const statusText = computed((): string => {
 // 基本信息 - 蓝牙适配器状态
 const btStatusText = computed((): string => {
 	deviceStore.stateVersion.value;
-	return deviceStore.available ? t("已开启") : t("未开启");
+	return deviceStore.state.available.value ? t("已开启") : t("未开启");
 });
 
 // 基本信息 - 信号强度(查 devices 数组中绑定设备 RSSI;可能为空)
@@ -176,7 +176,7 @@ async function applyWearLocation(loc: WearLocation) {
 
 async function openWearLocationPicker() {
 	// 已连接才读设备；未连接时读会触发一次连接尝试，没必要
-	if (deviceStore.status.value == "CONNECTED") {
+	if (deviceStore.state.phase.value == "CONNECTED") {
 		await deviceStore.biometric.readWearLocation();
 	}
 	wearLocation.value = deviceStore.biometric.currentWearLocation;

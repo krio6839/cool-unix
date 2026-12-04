@@ -159,7 +159,7 @@ const onlineTick = ref<number>(Date.now());
 const onlineInfo = computed<DeviceOnlineInfo>(() => {
 	onlineTick.value;
 	device.stateVersion.value;
-	return device.getOnlineInfo();
+	return device.presence.getOnlineInfo();
 });
 
 const deviceOnline = computed<boolean>(() => {

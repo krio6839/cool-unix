@@ -2,7 +2,7 @@
  * 设备主类（新 BOOM 协议精简版）
  *
  * 字段分组：
- * - 基本状态: status / available / discovering / errorMessage
+ * - 基本状态: state（phase / error / available / discovering / scanPurpose）
  * - 设备信息: currentDeviceName / devices / currentDeviceId / boundDeviceId
  * - 设备初始化: isDeviceInitialized
  * - 0x50 实时数据: realtime
@@ -28,15 +28,10 @@ import { disconnect, closeAdapter } from "../../bluetooth/kux";
 //#endif
 
 import { KEY_BOUND_DEVICE_ID, KEY_BOUND_DEVICE_NAME } from "./types/device-constants";
-import { DeviceStatusEnum } from "./types/device-state-types";
-import type { DeviceOnlineInfo } from "./types/device-state-types";
 import type { BroadcastDebugInfo } from "./types/broadcast-types";
 import type { GattTaskName } from "./types/gatt-types";
-export type {
-	DeviceOnlineInfo,
-	DeviceOnlineSource,
-	DeviceStatus
-} from "./types/device-state-types";
+export type { DeviceOnlineInfo, DeviceOnlineSource } from "./presence";
+export type { DeviceStatus } from "./state";
 export type { BroadcastDebugInfo } from "./types/broadcast-types";
 export type { BiometricValidation, WearLocation, WearLocationOption } from "./biometric";
 export {
@@ -50,11 +45,12 @@ export {
 	validateBiometric,
 	waitBiometricResponse
 } from "./biometric";
-export { DeviceStatusEnum } from "./types/device-state-types";
+export { DeviceStatusEnum } from "./state";
 export { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 
 import type { RealtimeBroadcast } from "../../bluetooth";
 import { DeviceBiometric } from "./biometric";
+import { DeviceState } from "./state";
 import { DeviceConnection } from "./connection";
 import { DeviceProtocol } from "./protocol";
 import { EventHandler } from "./event-handler";
@@ -76,15 +72,9 @@ export type ShowDevicePickerOptions = {
 	list?: DeviceInfo[];
 };
 
-const BROADCAST_ONLINE_WINDOW_MS = 10 * 1000;
-
 export class Device {
 	/* ===== 基本状态 ===== */
-	status = ref<keyof typeof DeviceStatusEnum>("UNPAIRED");
 	stateVersion = ref<number>(0);
-	available: boolean = false;
-	discovering: boolean = false;
-	errorMessage = ref<string>("");
 	isDeletingDevice: boolean = false;
 
 	/* ===== 设备信息 ===== */
@@ -122,8 +112,12 @@ export class Device {
 	private bindBaselineAppliedFor: string = "";
 
 	/* ===== 子管理器 ===== */
+	/** 连接阶段 / 适配器 / 扫描目的 / 错误 */
+	readonly state: DeviceState;
 	/** H5 下也存在：只做本地缓存，设备读写方法内部条件编译 */
 	readonly biometric: DeviceBiometric;
+	/** H5 下也存在：首页在线状态需要 */
+	readonly presence: DevicePresence;
 	//#ifndef H5
 	readonly connection: DeviceConnection;
 	readonly protocol: DeviceProtocol;
@@ -131,7 +125,6 @@ export class Device {
 	readonly history: DeviceHistoryReader;
 	readonly tick: DeviceTick;
 	readonly broadcast: DeviceBroadcast;
-	readonly presence: DevicePresence;
 	readonly scheduler: DeviceGattScheduler;
 	readonly protocolProbe: DeviceProtocolProbe;
 	readonly health: DeviceHealth;
@@ -143,8 +136,10 @@ export class Device {
 	//#endif
 
 	constructor() {
-		// 先建 biometric：loadSavedData 要从它的 storage 恢复佩戴位置缓存
+		// 先建 state / biometric：loadSavedData 依赖它们
+		this.state = new DeviceState(this);
 		this.biometric = new DeviceBiometric(this);
+		this.presence = new DevicePresence(this);
 		this.loadSavedData();
 
 		//#ifndef H5
@@ -157,7 +152,6 @@ export class Device {
 		this.history = new DeviceHistoryReader(this);
 		this.tick = new DeviceTick(this);
 		this.broadcast = new DeviceBroadcast(this);
-		this.presence = new DevicePresence(this);
 		this.scheduler = new DeviceGattScheduler(this);
 
 		this.connection.onBluetoothAdapterStateChange();
@@ -281,65 +275,8 @@ export class Device {
 		return "";
 	}
 
-	isOnline(nowMs: number = Date.now()): boolean {
-		return this.getOnlineInfo(nowMs).online;
-	}
-
-	getOnlineInfo(nowMs: number = Date.now()): DeviceOnlineInfo {
-		const deviceName = this.getDisplayDeviceName();
-		if (this.status.value == "CONNECTED") {
-			return {
-				online: true,
-				source: "gatt",
-				statusText: t("已连接"),
-				iconColor: "white",
-				iconName: "link",
-				deviceName,
-				lastSeenAt: nowMs
-			} as DeviceOnlineInfo;
-		}
-		const debug = this.broadcastDebug.value;
-		if (
-			debug != null &&
-			debug.source == "broadcast" &&
-			this.boundDeviceId != "" &&
-			debug.deviceId == this.boundDeviceId &&
-			nowMs - debug.receivedAt <= BROADCAST_ONLINE_WINDOW_MS
-		) {
-			return {
-				online: true,
-				source: "broadcast",
-				statusText: t("广播中"),
-				iconColor: "white",
-				iconName: "link",
-				deviceName,
-				lastSeenAt: debug.receivedAt
-			} as DeviceOnlineInfo;
-		}
-		if (this.status.value == "PAIRING" || this.status.value == "SEARCHING") {
-			return {
-				online: false,
-				source: "searching",
-				statusText: t("搜索中"),
-				iconColor: "#FBBF24",
-				iconName: "search-line",
-				deviceName,
-				lastSeenAt: 0
-			} as DeviceOnlineInfo;
-		}
-		return {
-			online: false,
-			source: "offline",
-			statusText: t("未配对"),
-			iconColor: "#FF5C5C",
-			iconName: "forbid-line",
-			deviceName,
-			lastSeenAt: 0
-		} as DeviceOnlineInfo;
-	}
-
 	getConnectionStatusText(): string {
-		return this.getOnlineInfo().statusText;
+		return this.presence.getOnlineInfo().statusText;
 	}
 
 	//#ifndef H5
@@ -413,12 +350,12 @@ export class Device {
 
 	/** 清除错误信息 */
 	clearError(): void {
-		this.errorMessage.value = "";
+		this.state.clearError();
 	}
 
 	setUnpairedError(message: string): void {
-		this.status.value = "UNPAIRED";
-		this.errorMessage.value = message;
+		this.state.set("UNPAIRED", "setUnpairedError");
+		this.state.setError(message);
 		this.touchState();
 	}
 
@@ -485,7 +422,7 @@ export class Device {
 		//#endif
 		this.clearBoundDevice();
 		this.realtime.value = null;
-		this.errorMessage.value = "";
+		this.state.clearError();
 	}
 
 	//#ifndef H5
@@ -537,7 +474,7 @@ export class Device {
 			}
 
 			// 4. 补充:清错误信息(disconnectDevice 不清,这里兜底)
-			this.errorMessage.value = "";
+			this.state.clearError();
 			if (remoteUnbindAttempted == true && remoteUnbindOk == false) {
 				logger.warn("bluetooth", "[DEVICE] 设备未确认解绑，本地已删除");
 			}
