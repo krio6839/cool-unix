@@ -4,9 +4,9 @@
  * 字段分组：
  * - 基本状态: status / available / discovering / errorMessage
  * - 设备信息: currentDeviceName / devices / currentDeviceId / boundDeviceId
- * - 设备初始化: isDeviceInitialized / currentWearLocation
+ * - 设备初始化: isDeviceInitialized
  * - 0x50 实时数据: realtime
- * - 子管理器: connection / protocol / event
+ * - 子管理器: biometric / connection / protocol / event
  * - 共享 actionSheet: actionSheetRef
  *
  * 不再有旧协议的 heartRate / bloodOxygen / battery / ppi / dataReadyStatus / rtcTime / sleepData 等字段。
@@ -27,35 +27,32 @@ import type { DeviceInfo } from "../../bluetooth/kux";
 import { disconnect, closeAdapter } from "../../bluetooth/kux";
 //#endif
 
-import {
-	KEY_WEAR_LOCATION,
-	KEY_BOUND_DEVICE_ID,
-	KEY_BOUND_DEVICE_NAME,
-	DEFAULT_WEAR_LOCATION,
-	normalizeWearLocation
-} from "./types/wear-location";
+import { KEY_BOUND_DEVICE_ID, KEY_BOUND_DEVICE_NAME } from "./types/device-constants";
 import { DeviceStatusEnum } from "./types/device-state-types";
 import type { DeviceOnlineInfo } from "./types/device-state-types";
 import type { BroadcastDebugInfo } from "./types/broadcast-types";
 import type { GattTaskName } from "./types/gatt-types";
-import type { WearLocation } from "./types/wear-location";
 export type {
 	DeviceOnlineInfo,
 	DeviceOnlineSource,
 	DeviceStatus
 } from "./types/device-state-types";
 export type { BroadcastDebugInfo } from "./types/broadcast-types";
-export type { WearLocation, WearLocationOption } from "./types/wear-location";
+export type { WearLocation, WearLocationOption } from "./biometric";
 export {
 	DEFAULT_WEAR_LOCATION,
 	getWearLocationLabel,
 	getWearLocationOptions,
 	isValidWearLocation,
-	normalizeWearLocation
-} from "./types/wear-location";
+	normalizeWearLocation,
+	sameBiometric,
+	waitBiometricResponse
+} from "./biometric";
 export { DeviceStatusEnum } from "./types/device-state-types";
+export { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 
 import type { RealtimeBroadcast } from "../../bluetooth";
+import { DeviceBiometric } from "./biometric";
 import { DeviceConnection } from "./connection";
 import { DeviceProtocol } from "./protocol";
 import { EventHandler } from "./event-handler";
@@ -105,7 +102,6 @@ export class Device {
 
 	/* ===== 设备初始化状态 ===== */
 	isDeviceInitialized = false;
-	currentWearLocation: WearLocation = DEFAULT_WEAR_LOCATION;
 
 	/** 0x50 广播解析后的最新实时数据（每秒刷新，可能为 null） */
 	realtime = ref<RealtimeBroadcast | null>(null);
@@ -124,6 +120,8 @@ export class Device {
 	private bindBaselineAppliedFor: string = "";
 
 	/* ===== 子管理器 ===== */
+	/** H5 下也存在：只做本地缓存，设备读写方法内部条件编译 */
+	readonly biometric: DeviceBiometric;
 	//#ifndef H5
 	readonly connection: DeviceConnection;
 	readonly protocol: DeviceProtocol;
@@ -143,6 +141,8 @@ export class Device {
 	//#endif
 
 	constructor() {
+		// 先建 biometric：loadSavedData 要从它的 storage 恢复佩戴位置缓存
+		this.biometric = new DeviceBiometric(this);
 		this.loadSavedData();
 
 		//#ifndef H5
@@ -188,11 +188,7 @@ export class Device {
 
 	/** 启动时从 storage 恢复佩戴位置 + 绑定设备 ID */
 	loadSavedData(): void {
-		const saved = storage.get(KEY_WEAR_LOCATION);
-		if (saved != null) {
-			this.currentWearLocation = normalizeWearLocation(saved);
-			storage.set(KEY_WEAR_LOCATION, this.currentWearLocation, 0);
-		}
+		this.biometric.loadSaved();
 
 		const id = storage.get(KEY_BOUND_DEVICE_ID) as string | null;
 		if (this.boundDeviceId == "" && id != null && id != "") {
@@ -202,14 +198,6 @@ export class Device {
 		if (this.boundDeviceName == "" && name != null && name != "") {
 			this.boundDeviceName = name;
 		}
-	}
-
-	/** 保存佩戴位置 */
-	saveWearLocation(location: WearLocation): void {
-		const normalized = normalizeWearLocation(location);
-		this.currentWearLocation = normalized;
-		storage.set(KEY_WEAR_LOCATION, normalized, 0);
-		this.touchState();
 	}
 
 	/** 持久化绑定设备 ID */
@@ -259,6 +247,8 @@ export class Device {
 		this.boundDeviceId = "";
 		this.boundDeviceName = "";
 		this.bindBaselineAppliedFor = "";
+		// 设备删了，佩戴位置缓存也一起清：下次绑定从设备值重新读。
+		this.biometric.clear();
 		this.health.reset();
 		storage.remove(KEY_BOUND_DEVICE_ID);
 		storage.remove(KEY_BOUND_DEVICE_NAME);
@@ -502,8 +492,7 @@ export class Device {
 	 * - 1. 尽量通过 0x41 通知设备解绑
 	 * - 2. 断开 BLE
 	 * - 3. 清空历史 DB(心率/睡眠/PPI)
-	 * - 4. 清空本地存储(boundDeviceId)
-	 * - 注意:wearLocation 保留(用户偏好,与设备无关)
+	 * - 4. 清空本地存储(boundDeviceId)与佩戴位置缓存
 	 */
 	async deleteDevice(): Promise<void> {
 		logger.info("bluetooth", "[DEVICE] 用户删除设备");

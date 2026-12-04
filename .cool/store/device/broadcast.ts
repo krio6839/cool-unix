@@ -9,7 +9,7 @@ import {
 } from "../../bluetooth";
 import type { RealtimeBroadcast } from "../../bluetooth";
 import { realtime } from "../realtime";
-import { TARGET_DEVICE_NAME_PREFIX } from "./types/wear-location";
+import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { Device } from "./index";
 import type { BroadcastDebugInfo, BroadcastPacketContext } from "./types/broadcast-types";
 import { logger } from "../../service/logger";

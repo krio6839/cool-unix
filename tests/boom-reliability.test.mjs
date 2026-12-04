@@ -3162,3 +3162,32 @@ test("a time sync is only accepted when the device reads back the value we wrote
 	await mixed.scheduler.runTimeSync(timeSyncTask());
 	assert.deepEqual(mixed.calls, { ok: 1, failed: 0 });
 });
+
+test("wear location is read from and written to the device as a whole packet", async () => {
+	const bio = await readFile(".cool/store/device/biometric.ts", "utf8");
+	assert.equal(bio.includes("setWearLocation"), true);
+	assert.equal(bio.includes("readWearLocation"), true);
+	assert.equal(bio.includes("ppgPosition"), true);
+	// 0x35 整包覆盖：必须先拿到完整结构再改一个字段，不能单发一字节。
+	assert.equal(bio.includes("ensureOnce"), true);
+	assert.equal(bio.includes("readOnce"), true);
+	assert.equal(bio.includes("writeOnce"), true);
+
+	const store = await readFile(".cool/store/device/index.ts", "utf8");
+	assert.equal(store.includes("readonly biometric"), true);
+	// 佩戴位置状态集中在 biometric.ts，Device 只做组合
+	assert.equal(store.includes("currentWearLocation"), false);
+	assert.equal(bio.includes("currentWearLocation"), true);
+	assert.equal(bio.includes("pendingWearLocation"), true);
+	assert.equal(bio.includes("queue("), true);
+
+	// 页面不再直接落本地，必须走 store 的读写入口。
+	for (const f of [
+		"pages/device/detail.uvue",
+		"pages/device/index.uvue",
+		"pages/device/components/PairingState.uvue"
+	]) {
+		const src = await readFile(f, "utf8");
+		assert.equal(src.includes("saveWearLocation"), false, `${f} 仍直接写本地佩戴位置`);
+	}
+});

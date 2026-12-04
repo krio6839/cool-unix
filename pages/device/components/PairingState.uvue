@@ -80,13 +80,9 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { t } from "@/.cool";
+import { t, useStore } from "@/.cool";
 import { useUi } from "@/uni_modules/cool-ui";
-import {
-	DEFAULT_WEAR_LOCATION,
-	getWearLocationLabel,
-	getWearLocationOptions
-} from "@/.cool/store/device";
+import { getWearLocationLabel, getWearLocationOptions } from "@/.cool/store/device";
 import type { WearLocation, WearLocationOption } from "@/.cool/store/device";
 
 const props = defineProps<{
@@ -96,11 +92,13 @@ const props = defineProps<{
 const emit = defineEmits<{
 	(e: "select", location: string): void;
 }>();
+const { device: deviceStore } = useStore();
 const ui = useUi();
 
 const showPopup = ref(false);
 const locations: WearLocationOption[] = getWearLocationOptions();
-const selectedLocation = ref<WearLocation>(DEFAULT_WEAR_LOCATION);
+// 带上上次的位置，避免每次配对都从默认值重新选
+const selectedLocation = ref<WearLocation>(deviceStore.biometric.currentWearLocation);
 
 const selectedLocationLabel = computed((): string => {
 	return t(getWearLocationLabel(selectedLocation.value));
@@ -112,7 +110,6 @@ function showLocationPopup() {
 
 function selectLocationItem(location: WearLocation) {
 	selectedLocation.value = location;
-	console.log(location);
 }
 
 function confirmLocation() {

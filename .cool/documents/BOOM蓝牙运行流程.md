@@ -1007,3 +1007,34 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 [BOOM-HISTORY] 页面停滞: previous=...(可读时间), current=...(可读时间), 倒退=480s
 [BOOM-HISTORY] 补录结束: B=...->..., ..., 重锚次数=N, 连接时长=...s, ok=...
 ```
+
+## 14. 佩戴位置与生物识别配置（0x35 / 0x36）
+
+佩戴位置不是独立状态，它是 `vital_biometric_info_t` 的 `ppg_position` 字段（偏移 6，0~6）。**唯一事实来源是设备**；`device_wear_location` 只是缓存——未连接或读失败时用来展示，读到设备值就覆盖。
+
+### 14.1 为什么必须整包读写
+
+0x35 是 8 字节整包覆盖（性别 / 体重 / 身高 / 年龄 / 佩戴位置 / BHR）。只发 `ppg_position` 一个字节，其余字段会被写零。所以设置佩戴位置固定是：
+
+```
+0x36 读回完整结构 → 只改 ppgPosition → 0x35 整包写回 → 等 0x35 回包确认
+```
+
+`DeviceBiometric` 在同一次连接内复用最近一次 `0x35/0x36` 响应，连接建立前的旧值不参与拼包；拿不到完整结构就中止，绝不拿本地默认值拼包。
+
+### 14.2 入口
+
+| 场景 | 入口 | 行为 |
+| --- | --- | --- |
+| 详情页进入 / 打开选择器 | `device.readWearLocation()` | 0x36 读设备值，成功回写缓存 |
+| 已连接时改位置 | `device.setWearLocation(loc)` | 整包 read-modify-write，设备确认后才更新缓存 |
+| 配对页选位置 | `device.queueWearLocation(loc)` | 设备还没连上，只写缓存 + `pendingWearLocation` |
+| 连接成功 | `afterConnected` → `biometric.flushPending()` | 补发 pending，失败保留待下次连接 |
+
+### 14.3 约束
+
+- 所有 0x35/0x36 走 `scheduler.runManualGattTask`（urgent），与历史读取、校时排同一个队列，不直接抢通道。
+- 本地缓存只跟随设备确认过的值：发送成功但 2.5 秒没回包，按失败处理并回滚，不保留「假成功」。
+- `currentWearLocation` 是普通字段，更新后调 `touchState()`，不是 ref。
+- 删除设备时连缓存一起清（storage `device_wear_location`、`currentWearLocation`、`pendingWearLocation`），重新绑定从设备值重新读。
+- 默认值 0（手腕），与协议一致；`normalizeWearLocation` 只接受协议值和数字字符串，不做旧中文值兼容。

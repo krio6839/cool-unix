@@ -236,6 +236,7 @@ import type {
 	VitalDataQueryResponse
 } from "@/.cool";
 import { useUi } from "@/uni_modules/cool-ui";
+import { waitBiometricResponse } from "@/.cool/store/device";
 import type { VitalAutoReadResult } from "@/.cool/store/device/history-reader";
 import { buildVitalHistoryCsv } from "@/.cool/bluetooth/history/export";
 import { historyBaseline } from "@/.cool/bluetooth/history/baseline";
@@ -588,18 +589,6 @@ const boomTimestampText = computed<string>(() => {
 	return value <= 0 ? "-" : value.toString();
 });
 
-function sameBiometric(a: VitalBiometric | null, b: VitalBiometric): boolean {
-	if (a == null) return false;
-	return (
-		a.gender == b.gender &&
-		a.weight == b.weight &&
-		a.height == b.height &&
-		a.age == b.age &&
-		a.ppgPosition == b.ppgPosition &&
-		a.bhr == b.bhr
-	);
-}
-
 function isAlphaNumeric(value: string): boolean {
 	for (let i = 0; i < value.length; i++) {
 		const code = value.charCodeAt(i) ?? 0;
@@ -883,22 +872,7 @@ async function waitForBiometric(
 	expected: VitalBiometric | null,
 	timeoutMs: number
 ): Promise<VitalBiometric | null> {
-	const start = Date.now();
-	while (Date.now() - start < timeoutMs) {
-		const current = deviceStore.event.biometricInfo.value;
-		if (current != null) {
-			if (expected != null && sameBiometric(current, expected)) return current;
-			if (
-				expected == null &&
-				(deviceStore.event.biometricInfoSeq.value > beforeSeq ||
-					deviceStore.event.biometricInfoReceivedAt.value >= sentAt)
-			) {
-				return current;
-			}
-		}
-		await sleep(150);
-	}
-	return null;
+	return waitBiometricResponse(deviceStore, beforeSeq, sentAt, expected, timeoutMs);
 }
 
 async function waitForVibration(

@@ -94,7 +94,7 @@ import DeviceHealthWarning from "./components/DeviceHealthWarning.uvue";
 const { device: deviceStore } = useStore();
 const ui = useUi();
 
-const wearLocation = ref<WearLocation>(deviceStore.currentWearLocation);
+const wearLocation = ref<WearLocation>(deviceStore.biometric.currentWearLocation);
 const wearLocationSelectRef = ref<ClSelectComponentPublicInstance | null>(null);
 
 // 佩戴位置选项
@@ -107,7 +107,7 @@ const wearLocationOptions: ClSelectOption[] = getWearLocationOptions().map(
 
 const currentWearLocationLabel = computed((): string => {
 	deviceStore.stateVersion.value;
-	return t(getWearLocationLabel(deviceStore.currentWearLocation));
+	return t(getWearLocationLabel(deviceStore.biometric.currentWearLocation));
 });
 
 const deviceNameText = computed((): string => {
@@ -164,14 +164,25 @@ function openTest() {
 	router.to("/pages/device/test");
 }
 
-function openWearLocationPicker() {
-	// 同步 store 中的最新值(避免 store 改了但本地 ref 还是旧的)
-	wearLocation.value = deviceStore.currentWearLocation;
+async function applyWearLocation(loc: WearLocation) {
+	const ok = await deviceStore.biometric.setWearLocation(loc);
+	if (ok == true) {
+		ui.showToast({ message: t("已切换至") + t(getWearLocationLabel(loc)), type: "success" });
+	} else {
+		ui.showToast({ message: t("设置失败，请重试"), type: "error" });
+		wearLocation.value = deviceStore.biometric.currentWearLocation;
+	}
+}
+
+async function openWearLocationPicker() {
+	// 已连接才读设备；未连接时读会触发一次连接尝试，没必要
+	if (deviceStore.status.value == "CONNECTED") {
+		await deviceStore.biometric.readWearLocation();
+	}
+	wearLocation.value = deviceStore.biometric.currentWearLocation;
 	// #ifndef H5
 	wearLocationSelectRef.value?.open((value) => {
-		const loc = value as WearLocation;
-		deviceStore.saveWearLocation(loc);
-		ui.showToast({ message: t("已切换至") + t(getWearLocationLabel(loc)), type: "success" });
+		applyWearLocation(value as WearLocation);
 	});
 	// #endif
 }

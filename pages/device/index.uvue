@@ -137,7 +137,8 @@ const titleText = computed(() => {
 });
 
 function onSelect(location: string) {
-	deviceStore.saveWearLocation(normalizeWearLocation(location));
+	// 配对页设备未连接，先记本地 + 待发，连上后由 afterConnected 补发
+	deviceStore.biometric.queue(normalizeWearLocation(location));
 }
 
 async function enterPairingMode() {

@@ -10,7 +10,7 @@
  */
 
 import { t } from "../../locale";
-import { TARGET_DEVICE_NAME_PREFIX } from "./types/wear-location";
+import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { ConnectModeReason, ScanPurpose } from "./types/device-state-types";
 import { BOOM_GATT_SERVICE_UUID, bluetoothUploader } from "../../bluetooth";
 
@@ -845,7 +845,13 @@ export class DeviceConnection {
 			await sleepTimeout(200);
 
 			this.device.status.value = "CONNECTED";
+			// 标记本次连接起点：上一次连接留下的 0x35/0x36 缓存不能再用。
+			this.device.biometric.markConnected();
 			this.device.touchState();
+			//#ifndef H5
+			// 配对页选的位置在设备未连接时只能暂存，连上后补发一次；不 await，不阻塞初始化收尾。
+			this.device.biometric.flushPending();
+			//#endif
 		} catch (e) {
 			logger.error("bluetooth", "[BOOM] afterConnected 流程异常", `${e}`);
 			throw e;
