@@ -2,35 +2,6 @@
 
 本文档说明当前 App 对 BOOM 新设备的蓝牙运行策略，方便对照日志排查。
 
-## 0. 2026-12-04 变更摘要
-
-### 插件层（kux-bluetooth，改动需重打自定义基座）
-
-| 编号 | 改动 | 效果 |
-| --- | --- | --- |
-| P1 | `getBLEDeviceServices` 等待 `onServicesDiscovered`，最多 5s | 首次取服务不再必失败 |
-| P2 | `startDiscovery` 保留已发现设备表（只清报告列表） | 重启扫描后可直接连接，不再 10002 |
-| P3 | `openBluetoothAdapter` / `closeBluetoothAdapter` 重置 `scanning` | 蓝牙重开后 `startDiscovery` 不再 10008 |
-| P4 | 新增 Kotlin `BoomAdapterStateReceiver` 监听 `ACTION_STATE_CHANGED` | 系统关蓝牙立即回调 `available=false` |
-
-iOS：P1 / P3 同步；P2 iOS 本来就不清发现表。
-
-### App 层
-
-- 删除适配器 3 秒轮询，改依赖 P4 原生回调
-- 删除服务发现 800ms 预等待 + 5 次递增重试，改单次 `getServices`
-- 删除 `startDiscovery` 失败后 500ms 重试，失败直接硬恢复
-- 删除 `_isSearching` 和 `broadcast.boundBroadcastScanning` 两个影子状态，扫描状态只认 `state.scanPurpose`
-- 扫描逻辑拆到 `scan.ts`；日志格式化拆到 `history-log.ts`；`connection.ts` 只留连接生命周期
-
-### 日志变化
-
-事件读取不再打解析前的 `0x3C V解析` / `0x3D V分段` 原始 hex，只保留汇总行 + 解析后明细。
-
-### 0x3A 无响应是正常空窗口
-
-设备没有历史数据时不回 0x3A，补录 8s 超时属于正常情况，不是链路故障。判据：同一连接里探活 0x34 正常、事件 0x3C/0x3D 正常，就说明通道没问题。
-
 ## 1. 总体原则
 
 - 已绑定设备默认使用广播模式，不主动保持 GATT 连接。
@@ -329,6 +300,14 @@ PPI上传失败，保留未上传数据
 2. 发送 `0x3C`，`type=0`（读全部）+ `startSec=0`/`endSec=0`，不传时间窗口。设备本就不按窗口过滤——实测它无视 `0x3C` 的时间参数，从最新一条倒序全给；时间还会反复归零到 2000 年，不能用它判边界。
 3. 根据设备响应自动发送 `0x3D` 续读，设备按 `globalSn` 倒序返回（最新在前）。
 4. 按已读 sn 水位收敛：读到某条 `globalSn <= 已读水位` 就停发后续 `0x3D`，本批数据完整保留。水位取本次读到的最大 sn，存在 `vital_sync_state.event_global_sn`，删设备/换绑定时随该表清空。设备解绑后 sn 归零时，整批序号小于水位会触发清零重读。
+
+   每批 10 条的处理顺序：
+
+   1. **批内去重**：同一批里重复的 `globalSn` 只留一条（`eventGlobalSnSeen`，按本次读取清空）。日志 `事件批内去重: skipped=N`。
+   2. **已读水位过滤**：`globalSn <= event_global_sn` 的条目直接丢弃，不进解析、不落库。日志 `事件已读水位过滤: skipped=N, lastRead=X, maxHit=Y`。
+   3. `maxHit` 是本批被水位过滤的最大 sn，`lastRead` 是当前水位；两者相等即认为已追上，停发后续 `0x3D`。
+
+   去重和水位过滤是两件事，日志分开计数：去重是同一批内的重复帧，水位过滤是设备重发已经读过的旧事件。
 5. 解析事件明细，保存睡眠相关数据，保存成功后才推进 sn 水位。
 6. 打印解析摘要。
 7. 读取结束即结束本次事件任务，不再顺带补最近窗口；连接期缺秒由第 7 节描述的下一轮自动检查补回。
@@ -388,6 +367,8 @@ GATT 会话期间必须停止广播扫描，这段时间的秒级数据不会通
 **这一节没有特殊机制：连接就做连接自己的事（校时 / 事件 / 补录），做完断开。它期间掐掉广播留下的秒，和丢包留下的秒完全一样——由下一次连接按同一段窗口补掉。**
 
 连接不再设时长上限：一次 flush 需要读多久就读多久，补到完成再断开。原来「120 秒必须断开把通道还给广播」的约束取消了。
+
+**断开时的响应式写入必须延后一帧。** `_resetConnectionState()` 里 `state.set("UNPAIRED")` 保持同步（状态机要立刻切），但 `realtime.value = null` 和 `touchState()` 放进 `setTimeout(..., 0)`。这两项会触发首页健康卡和详情页的大面积重渲染，与布局线程并发时会出现 `IndexOutOfBoundsException @ FlexNode.getChildAt`（布局树子节点数对不上）。
 
 ### 7.1 连接留下的秒不是特殊状态
 
@@ -1049,19 +1030,22 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 0x35 是 8 字节整包覆盖（性别 / 体重 / 身高 / 年龄 / 佩戴位置 / BHR）。只发 `ppg_position` 一个字节，其余字段会被写零。所以设置佩戴位置固定是：
 
 ```
-0x36 读回完整结构 → 只改 ppgPosition → 0x35 整包写回 → 等 0x35 回包确认
+0x36 读回完整结构 → 只改目标字段 → 0x35 整包写回 → 发送成功即视为成功
 ```
+
+**不等 0x35 回包**：设备收到 0x35 后会整段阻塞数秒，期间 0x36 不回、write 回调也延迟约 5 秒。等回包或读回只会把「已写入」误判成失败，所以 `setWearLocation` / `write` 都以 GATT 发送成功为准，本地先乐观更新，下次读取（详情页 / 连接初始化 / 设备主动回包）自然纠正。
 
 `DeviceBiometric` 在同一次连接内复用最近一次 `0x35/0x36` 响应，连接建立前的旧值不参与拼包；拿不到完整结构就中止，绝不拿本地默认值拼包。
 
 ### 14.2 入口
 
-| 场景 | 入口 | 行为 |
-| --- | --- | --- |
-| 详情页进入 / 打开选择器 | `device.biometric.readWearLocation()` | 0x36 读设备值，成功回写本地 |
-| 已连接时改位置 | `device.biometric.setWearLocation(loc)` | 整包 read-modify-write，设备确认后才更新本地 |
-| 配对页选位置 | `device.biometric.queue(loc)` | 设备还没连上，只写本地 + `pendingWearLocation` |
-| 连接成功 | `afterConnected` → `biometric.flushPending()` | 补发 pending，失败保留待下次连接 |
+| 场景                    | 入口                                          | 行为                                           |
+| ----------------------- | --------------------------------------------- | ---------------------------------------------- |
+| 详情页进入 / 打开选择器 | `device.biometric.readWearLocation()`         | 0x36 读设备值，成功回写本地                    |
+| 已连接时改位置          | `device.biometric.setWearLocation(loc)`       | 整包 read-modify-write，发送成功即更新本地     |
+| 详情页改生物识别        | `device.biometric.write(info)`                | 0x35 整包写年龄/性别/身高/体重/BHR             |
+| 配对页选位置            | `device.biometric.queue(loc)`                 | 设备还没连上，只写本地 + `pendingWearLocation` |
+| 连接成功                | `afterConnected` → `biometric.flushPending()` | 补发 pending，失败保留待下次连接               |
 
 ### 14.3 约束
 
@@ -1072,3 +1056,29 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 - `currentWearLocation` 是普通字段，更新后调 `touchState()`，不是 ref。
 - 删除设备时连缓存一起清（storage `device_wear_location`、`currentWearLocation`、`pendingWearLocation`），重新绑定从设备值重新读。
 - 默认值 0（手腕），与协议一致；`normalizeWearLocation` 只接受协议值和数字字符串，不做旧中文值兼容。
+
+### 14.4 生物识别配置（详情页）
+
+入口：详情页「生物识别」列表项 → 弹窗，字段为年龄、性别、身高(cm)、体重(kg)、静息心率(bpm)。写入走 `biometric.write(info)`，0x35 整包覆盖。
+
+**读取**：打开弹窗直接用 `biometric.info.value`（最近一次 0x36 的结果）。设备未初始化时返回 0，界面就显示 0，不用 `createDefaultBiometric()` 的 7000/17000 兜底——那是写入拼包的兜底，不是展示值。
+
+**字段范围**（`validateBiometric`）：
+
+| 字段       | 范围         | 写入时 |
+| ---------- | ------------ | ------ |
+| 年龄       | 10~99        | 原值   |
+| 性别       | 0=女 / 1=男  | 原值   |
+| 身高       | 100~280 cm   | ×100   |
+| 体重       | 10~650 kg    | ×100   |
+| 静息心率   | 28~240 bpm   | 原值   |
+
+`bhr`（Basal heart rate）虽然由设备测算，也允许用户手动设置；整包写时必须带，取表单值。
+
+**设备挂起**：改年龄/性别/身高/体重/静息心率后，设备可能重启并挂起 5~10 分钟，期间 GATT 连不上、广播中断；仅切换佩戴位置不会。这是设备侧行为，App 不做冷却或跳过，只负责告知：
+
+1. 保存前确认弹窗：「修改年龄、性别、身高、体重、静息心率后，设备可能重启并挂起 5-10 分钟，期间无法连接；仅切换佩戴位置不受影响。」
+2. 写入中：全屏 loading「正在写入，设备可能重启，请稍候…」，`finally` 里关闭。
+3. 写入后：成功 toast「已提交，设备可能挂起数分钟」；超时 toast「写入未确认，设备可能已挂起」——不报「失败」，避免用户反复重试。
+
+挂起期间广播缺失的秒按第 7 节处理：落在「还没算数」一侧，由下一次连接补。
