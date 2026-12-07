@@ -62,7 +62,6 @@ export class DeviceBroadcast {
 	 */
 	private lastTimeSyncSkipLogAt: number = 0;
 	private lastEventSeqByDevice = new Map<string, number>();
-	private seenEventSeqByDevice = new Map<string, boolean>();
 	private pendingEventSyncTimer: number = 0;
 	private pendingEventSyncDeviceId: string = "";
 	private pendingEventSeq: number = 0;
@@ -94,7 +93,6 @@ export class DeviceBroadcast {
 			const record = await bluetoothDataManager.getLatestBroadcastSecond();
 			if (record == null || record.deviceId == "") return;
 			this.lastEventSeqByDevice.set(record.deviceId, record.eventSeq);
-			this.seenEventSeqByDevice.set(record.deviceId, true);
 			logger.info(
 				"bluetooth",
 				`[BOOM-EVENT] 已恢复最近事件序号: device=${record.deviceId}, eventSeq=${record.eventSeq}`
@@ -143,7 +141,7 @@ export class DeviceBroadcast {
 		if (d.deviceId != this.device.boundDeviceId) return;
 		const name = d.name ?? d.localName ?? "";
 		this.device.saveBoundDeviceName(name);
-		this.device.cacheFoundDevice(d, name);
+		this.device.scan.cacheFoundDevice(d, name);
 		if (name != "") {
 			bluetoothUploader.setDeviceInfo(name, this.device.boundDeviceId);
 		}
@@ -520,7 +518,7 @@ export class DeviceBroadcast {
 
 	private markBroadcastEventNotice(deviceId: string, r: RealtimeBroadcast): void {
 		if (deviceId == "") return;
-		const hasPreviousSeq = this.seenEventSeqByDevice.get(deviceId) == true;
+		const hasPreviousSeq = this.lastEventSeqByDevice.has(deviceId);
 		let previousSeq = 0;
 		if (hasPreviousSeq == true) {
 			const value = this.lastEventSeqByDevice.get(deviceId);
@@ -528,7 +526,6 @@ export class DeviceBroadcast {
 		}
 		r.hasNewEvent = hasPreviousSeq == true && previousSeq != r.eventSeq;
 		this.lastEventSeqByDevice.set(deviceId, r.eventSeq);
-		this.seenEventSeqByDevice.set(deviceId, true);
 		if (r.hasNewEvent == true) {
 			logger.info(
 				"bluetooth",

@@ -29,7 +29,7 @@ import {
 import type { DeviceInfo } from "../../bluetooth/kux";
 //#endif
 
-import type { Device, ShowDevicePickerOptions } from "./index";
+import type { Device } from "./index";
 import { sleepTimeout } from "@/.cool/utils";
 import { logger } from "../../service/logger";
 
@@ -43,6 +43,11 @@ export class DeviceConnection {
 	private static readonly PAIRING_CONNECT_TIMEOUT_MS = 15000;
 	/** 停止扫描/断开后给系统 BLE 栈一点释放时间，再重新启动绑定广播扫描或发起 GATT 连接。 */
 	private static readonly BOUND_BROADCAST_RESTART_DELAY_MS = 600;
+	/** 等 disconnected 回调的上限；回调先到就提前返回，不再固定 sleep。 */
+	private static readonly DISCONNECT_TIMEOUT_MS = 350;
+	/** 断开回调后到重启扫描的间隔，给系统释放扫描资源。 */
+	private static readonly SCAN_RESTART_DELAY_MS = 120;
+	// 扫描相关常量（PAIRING_SCAN_TIMEOUT_MS / ABSENCE_SCAN_REFRESH_MS）已随扫描逻辑搬到 scan.ts。
 	/**
 	 * 设备离场期间，扫描最多连续跑这么久就兜底重开一次。
 	 *
@@ -50,15 +55,13 @@ export class DeviceConnection {
 	 * （`startDiscovery` 曾挂起 1 小时 47 分），单靠状态变量发现不了。离场时重启是
 	 * 安全的：这期间不会发起连接，清空发现表没有代价，只保证设备回来时确实有扫描在跑。
 	 */
-	private static readonly ABSENCE_SCAN_REFRESH_MS = 10 * 60 * 1000;
 	/** 首次配对扫描窗口：期间发现设备会先弹窗，扫描继续累计到 30 秒。 */
-	private static readonly PAIRING_SCAN_TIMEOUT_MS = 30000;
-	private _isInitializingBluetooth: boolean = false;
 	private _initBluetoothPromise: Promise<void> | null = null;
-	private _isInitializingConnectedDevice: boolean = false;
 	private _initializeConnectedDevicePromise: Promise<boolean> | null = null;
 	private _adapterStateListening: boolean = false;
 	private _connectionStateListening: boolean = false;
+	private _disconnectWaitResolve: (() => void) | null = null;
+	private _disconnectWaitTimer: number = 0;
 	private _broadcastScanRecoverTimer: number = 0;
 	private _ignoreConnectionStateChange: boolean = false;
 	private _isSwitchingToBroadcastMode: boolean = false;
@@ -71,19 +74,15 @@ export class DeviceConnection {
 
 	/** 打开蓝牙适配器 */
 	async initBluetooth(): Promise<void> {
-		if (this._isInitializingBluetooth == true) {
-			if (this._initBluetoothPromise != null) {
-				return await this._initBluetoothPromise;
-			}
-			return;
+		// Promise 本身就是「正在初始化」的标记，不再另设布尔影子。
+		if (this._initBluetoothPromise != null) {
+			return await this._initBluetoothPromise;
 		}
-		this._isInitializingBluetooth = true;
 		const promise = this.runInitBluetooth();
 		this._initBluetoothPromise = promise;
 		try {
 			await promise;
 		} finally {
-			this._isInitializingBluetooth = false;
 			this._initBluetoothPromise = null;
 		}
 	}
@@ -167,24 +166,34 @@ export class DeviceConnection {
 		}
 		this._isSwitchingToBroadcastMode = true;
 		try {
-			await this.disconnectCurrentGatt(350);
-			await sleepTimeout(120);
-			return await this.device.scan.startBoundBroadcastScan();
+			return await this.disconnectGatt(true);
 		} finally {
 			this._ignoreConnectionStateChange = false;
 			this._isSwitchingToBroadcastMode = false;
 		}
 	}
 
-	async disconnectGattOnly(): Promise<void> {
-		await this.disconnectCurrentGatt(350);
+	/** 删除设备前的断开：不恢复广播。 */
+	async disconnectForDelete(): Promise<void> {
+		await this.disconnectGatt(false);
+	}
+
+	/**
+	 * 断开当前 GATT。
+	 * resumeBroadcast=true 时断开后回到广播扫描，否则只清理连接状态。
+	 */
+	private async disconnectGatt(resumeBroadcast: boolean): Promise<boolean> {
+		await this.disconnectCurrentGatt(DeviceConnection.DISCONNECT_TIMEOUT_MS);
+		if (resumeBroadcast == false) return true;
+		await sleepTimeout(DeviceConnection.SCAN_RESTART_DELAY_MS);
+		return await this.device.scan.startBoundBroadcastScan();
 	}
 
 	/** GATT 任务结束统一出口：先静默断开，再回到广播主流程。 */
-	private async disconnectCurrentGatt(settleMs: number): Promise<void> {
+	private async disconnectCurrentGatt(timeoutMs: number): Promise<void> {
 		try {
 			await this.device.scan.stopBluetoothSearch();
-			await this.disconnectCurrentDeviceSilently(settleMs);
+			await this.disconnectCurrentDeviceSilently(timeoutMs);
 			this._resetConnectionState();
 		} finally {
 			this._ignoreConnectionStateChange = false;
@@ -192,15 +201,44 @@ export class DeviceConnection {
 	}
 
 	/** 主动断开时忽略系统连接回调，避免回调里把广播恢复/重连流程抢跑。 */
-	private async disconnectCurrentDeviceSilently(settleMs: number): Promise<void> {
+	private async disconnectCurrentDeviceSilently(timeoutMs: number): Promise<void> {
 		//#ifndef H5
 		if (this.device.currentDeviceId == "") return;
 		this._ignoreConnectionStateChange = true;
+		const wait = this.waitForDisconnected(timeoutMs);
 		await disconnect(this.device.currentDeviceId);
-		if (settleMs > 0) {
-			await sleepTimeout(settleMs);
+		const gotCallback = await wait;
+		if (gotCallback == false) {
+			logger.warn("bluetooth", "[BOOM] 等待断开回调超时，继续清理");
 		}
 		//#endif
+	}
+
+	/** 等系统 disconnected 回调；超时才继续，不再固定 sleep 350ms。 */
+	private waitForDisconnected(timeoutMs: number): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			this._disconnectWaitResolve = () => {
+				resolve(true);
+			};
+			// @ts-ignore setTimeout 在 UTS 不同平台返回类型不一,这里用 number 容器
+			this._disconnectWaitTimer = setTimeout(() => {
+				this._disconnectWaitTimer = 0;
+				this._disconnectWaitResolve = null;
+				resolve(false);
+			}, timeoutMs);
+		});
+	}
+
+	private settleDisconnectWait(): void {
+		if (this._disconnectWaitTimer != 0) {
+			clearTimeout(this._disconnectWaitTimer);
+			this._disconnectWaitTimer = 0;
+		}
+		if (this._disconnectWaitResolve != null) {
+			const resolve = this._disconnectWaitResolve;
+			this._disconnectWaitResolve = null;
+			resolve();
+		}
 	}
 
 	private recoverBoundBroadcastAfterDisconnectDeferred(reason: string): void {
@@ -345,7 +383,7 @@ export class DeviceConnection {
 		//#ifndef H5
 		let connectId = boundId;
 		let connectName = this.device.getDisplayDeviceName();
-		const cached = this.device.findCachedDevice(boundId);
+		const cached = this.device.scan.findCachedDevice(boundId);
 		if (cached != null) {
 			connectId = cached.deviceId;
 			connectName = cached.name ?? cached.localName ?? connectName;
@@ -380,13 +418,9 @@ export class DeviceConnection {
 	}
 
 	private async _initializeConnectedDevice(deviceId: string): Promise<boolean> {
-		if (this._isInitializingConnectedDevice == true) {
-			if (this._initializeConnectedDevicePromise != null) {
-				return await this._initializeConnectedDevicePromise;
-			}
-			return this.isProtocolReady();
+		if (this._initializeConnectedDevicePromise != null) {
+			return await this._initializeConnectedDevicePromise;
 		}
-		this._isInitializingConnectedDevice = true;
 		this.device.isDeviceInitialized = false;
 		const promise = this.runConnectedDeviceInitialization(deviceId);
 		this._initializeConnectedDevicePromise = promise;
@@ -407,7 +441,6 @@ export class DeviceConnection {
 			this.device.touchState();
 			return false;
 		} finally {
-			this._isInitializingConnectedDevice = false;
 			this._initializeConnectedDevicePromise = null;
 		}
 	}
@@ -505,6 +538,8 @@ export class DeviceConnection {
 				this.initializeConnectedDeviceSafely(res.deviceId);
 			} else {
 				if (res.deviceId == this.device.currentDeviceId) {
+					// 主动断开在等这个回调，先唤醒再决定是否恢复广播。
+					this.settleDisconnectWait();
 					logger.warn("bluetooth", "连接状态回调: 已断开", res.deviceId);
 					if (
 						this._ignoreConnectionStateChange == true ||
@@ -567,7 +602,7 @@ export class DeviceConnection {
 	 * 用户从设备列表（actionSheet）点选某个设备后，启动连接
 	 */
 	public connectToFoundDevice(deviceId: string): void {
-		const found = this.device.findCachedDevice(deviceId);
+		const found = this.device.scan.findCachedDevice(deviceId);
 		if (found == null) {
 			logger.warn("bluetooth", "[SCAN] 设备列表中找不到 deviceId:", deviceId);
 			return;
@@ -603,8 +638,4 @@ export class DeviceConnection {
 		this.device.touchState();
 	}
 
-	/** 弹设备选择 actionSheet（直接复用 Device 实例方法） */
-	showDevicePicker(options: ShowDevicePickerOptions): void {
-		this.device.showDevicePicker(options);
-	}
 }

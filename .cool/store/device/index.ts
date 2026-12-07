@@ -265,10 +265,6 @@ export class Device {
 	}
 
 	/** 是否已配对（currentDeviceId 非空） */
-	getPaired(): boolean {
-		return this.currentDeviceId != "";
-	}
-
 	getDisplayDeviceName(): string {
 		if (this.currentDeviceName != "") return this.currentDeviceName;
 		if (this.boundDeviceName != "") return this.boundDeviceName;
@@ -281,72 +277,7 @@ export class Device {
 	}
 
 	//#ifndef H5
-	cacheFoundDevice(found: DeviceInfo, name: string): void {
-		const nextDevices = this.devices.slice();
-		let index = -1;
-		for (let i = 0; i < nextDevices.length; i++) {
-			if (nextDevices[i].deviceId == found.deviceId) {
-				index = i;
-				break;
-			}
-		}
-		let shouldTouch = index < 0;
-		if (index >= 0) {
-			const old = nextDevices[index];
-			if (old.name != name) shouldTouch = true;
-			if ((old.localName ?? "") != (found.localName ?? name)) shouldTouch = true;
-			if ((old.RSSI ?? 0) != (found.RSSI ?? 0)) shouldTouch = true;
-		}
-		const item = {
-			name,
-			localName: found.localName ?? name,
-			deviceId: found.deviceId,
-			RSSI: found.RSSI ?? 0,
-			advertisData: found.advertisData ?? [],
-			advertisServiceUUIDs: found.advertisServiceUUIDs ?? [],
-			serviceData: found.serviceData,
-			connectable: true
-		} as DeviceInfo;
-		if (index >= 0) {
-			nextDevices.splice(index, 1, item);
-		} else {
-			nextDevices.push(item);
-		}
-		this.devices = this.sortDevicesByRssiDesc(nextDevices);
-		if (shouldTouch == true) {
-			this.touchState();
-		}
-	}
-
-	findCachedDevice(deviceId: string): DeviceInfo | null {
-		for (let i = 0; i < this.devices.length; i++) {
-			const item = this.devices[i];
-			if (item.deviceId == deviceId) return item;
-		}
-		return null;
-	}
-
-	private sortDevicesByRssiDesc(list: DeviceInfo[]): DeviceInfo[] {
-		const sorted: DeviceInfo[] = [];
-		for (let i = 0; i < list.length; i++) {
-			const item = list[i];
-			const itemRssi = item.RSSI ?? -100;
-			let inserted = false;
-			for (let j = 0; j < sorted.length; j++) {
-				const current = sorted[j];
-				const currentRssi = current.RSSI ?? -100;
-				if (itemRssi > currentRssi) {
-					sorted.splice(j, 0, item);
-					inserted = true;
-					break;
-				}
-			}
-			if (inserted == false) {
-				sorted.push(item);
-			}
-		}
-		return sorted;
-	}
+	// 设备列表缓存（cacheFoundDevice / findCachedDevice / sortDevicesByRssiDesc）已搬到 scan.ts。
 	//#endif
 
 	/** 清除错误信息 */
@@ -455,7 +386,7 @@ export class Device {
 
 			// 1. 断开 BLE(删除场景不恢复绑定广播扫描)
 			try {
-				await this.connection.disconnectGattOnly();
+				await this.connection.disconnectForDelete();
 			} catch (e) {
 				logger.warn(
 					"bluetooth",

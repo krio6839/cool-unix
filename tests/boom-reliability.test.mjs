@@ -727,7 +727,7 @@ test("a new device second is accepted even when its scan callback arrives within
 		connection: { restartBoundBroadcastScan() {} },
 		event: { boomTimestamp: { value: 0 }, lastNotifyAtValue: 0 },
 		saveBoundDeviceName() {},
-		cacheFoundDevice() {},
+		scan: { cacheFoundDevice() {}, findCachedDevice() { return null; } },
 		touchState() {},
 		getDisplayDeviceName: () => "BOOM-test"
 	};

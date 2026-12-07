@@ -56,6 +56,74 @@ export class DeviceScan {
 		this._pairingPickerVisible = false;
 	}
 
+	/** 扫描发现的设备入列表，按 RSSI 降序。列表本身仍挂在 Device 上供页面读。 */
+	cacheFoundDevice(found: DeviceInfo, name: string): void {
+		const nextDevices = this.device.devices.slice();
+		let index = -1;
+		for (let i = 0; i < nextDevices.length; i++) {
+			if (nextDevices[i].deviceId == found.deviceId) {
+				index = i;
+				break;
+			}
+		}
+		let shouldTouch = index < 0;
+		if (index >= 0) {
+			const old = nextDevices[index];
+			if (old.name != name) shouldTouch = true;
+			if ((old.localName ?? "") != (found.localName ?? name)) shouldTouch = true;
+			if ((old.RSSI ?? 0) != (found.RSSI ?? 0)) shouldTouch = true;
+		}
+		const item = {
+			name,
+			localName: found.localName ?? name,
+			deviceId: found.deviceId,
+			RSSI: found.RSSI ?? 0,
+			advertisData: found.advertisData ?? [],
+			advertisServiceUUIDs: found.advertisServiceUUIDs ?? [],
+			serviceData: found.serviceData,
+			connectable: true
+		} as DeviceInfo;
+		if (index >= 0) {
+			nextDevices.splice(index, 1, item);
+		} else {
+			nextDevices.push(item);
+		}
+		this.device.devices = this.sortDevicesByRssiDesc(nextDevices);
+		if (shouldTouch == true) {
+			this.device.touchState();
+		}
+	}
+
+	findCachedDevice(deviceId: string): DeviceInfo | null {
+		for (let i = 0; i < this.device.devices.length; i++) {
+			const item = this.device.devices[i];
+			if (item.deviceId == deviceId) return item;
+		}
+		return null;
+	}
+
+	private sortDevicesByRssiDesc(list: DeviceInfo[]): DeviceInfo[] {
+		const sorted: DeviceInfo[] = [];
+		for (let i = 0; i < list.length; i++) {
+			const item = list[i];
+			const itemRssi = item.RSSI ?? -100;
+			let inserted = false;
+			for (let j = 0; j < sorted.length; j++) {
+				const current = sorted[j];
+				const currentRssi = current.RSSI ?? -100;
+				if (itemRssi > currentRssi) {
+					sorted.splice(j, 0, item);
+					inserted = true;
+					break;
+				}
+			}
+			if (inserted == false) {
+				sorted.push(item);
+			}
+		}
+		return sorted;
+	}
+
 	async startBoundBroadcastScan(): Promise<boolean> {
 		if (this.device.isDeletingDevice == true) {
 			logger.info("bluetooth", "[SCAN] 删除设备中，跳过绑定广播扫描");
@@ -317,7 +385,7 @@ export class DeviceScan {
 			`${name}/${found.deviceId}/RSSI=${found.RSSI}`
 		);
 		const beforeCount = this.device.devices.length;
-		this.device.cacheFoundDevice(found, name);
+		this.cacheFoundDevice(found, name);
 		const count = this.device.devices.length;
 		if (this._pairingPickerVisible == false) {
 			logger.info("bluetooth", "[SCAN] 首次发现目标设备,立即弹窗并继续扫描");
