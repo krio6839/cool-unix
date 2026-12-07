@@ -11,4 +11,5 @@ export * from "./unit";
 export * from "./format";
 export * from "./date";
 export * from "./sleepTimeout";
+export * from "./defer";
 export * from "./resume";

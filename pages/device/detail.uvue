@@ -130,6 +130,7 @@
 <script lang="ts" setup>
 import { ref, computed } from "vue";
 import { router, t, useStore } from "@/.cool";
+import { deferUi } from "@/.cool/utils";
 import { useUi, type ClSelectOption } from "@/uni_modules/cool-ui";
 import {
 	getWearLocationLabel,
@@ -227,9 +228,15 @@ async function saveBiometric() {
 	let saved: VitalBiometric | null = null;
 	try {
 		saved = await deviceStore.biometric.write(info);
-	} finally {
-		ui.hideLoading();
+	} catch (e) {
+		saved = null;
 	}
+	// await 的续体不在主线程，UI 收尾交给 deferUi 回主线程队列。
+	deferUi(() => finishBiometricWrite(saved));
+}
+
+function finishBiometricWrite(saved: VitalBiometric | null) {
+	ui.hideLoading();
 	if (saved != null) {
 		ui.showToast({ message: t("已提交，设备可能挂起数分钟，请稍后重新连接"), type: "success" });
 	} else {

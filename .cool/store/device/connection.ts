@@ -5,6 +5,7 @@
  */
 
 import { t } from "../../locale";
+import { deferUi } from "../../utils";
 import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { ScanPurpose } from "./state";
 
@@ -635,10 +636,10 @@ export class DeviceConnection {
 		this.device.protocol.notifyCharUuid = "";
 		bluetoothUploader.clearDeviceInfo();
 		// 断开回调里同步清实时值会和布局线程撞（FlexNode 子节点错位），延后一帧。
-		setTimeout(() => {
+		deferUi(() => {
 			this.device.realtime.value = null;
 			this.device.touchState();
-		}, 0);
+		});
 	}
 
 }

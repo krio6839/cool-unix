@@ -274,9 +274,22 @@ export class DeviceBiometric {
 			"wear-location:set",
 			async (): Promise<boolean> => {
 				// 0x35 整包覆盖，必须拿到完整结构；同一次连接内复用最近一次响应即可。
-				const base = await this.ensureOnce();
+				let base = await this.ensureOnce();
 				// 拿不到完整结构就中止：用默认值拼包会把性别/体重/身高/年龄/BHR 写坏。
 				if (base == null) return false;
+				// 缓存里可能是重启前的 0 或半包；读到全 0 先强制重读一次再判断。
+				if (base.height == 0 || base.weight == 0) {
+					base = await this.readOnce();
+					if (base == null) return false;
+				}
+				// 重读仍是 0 说明设备确实没值。基于 0 写回会把 0 固化，拒绝这次改位置。
+				if (base.height == 0 || base.weight == 0) {
+					logger.warn(
+						"bluetooth",
+						"[BOOM] 设备生物识别为空，拒绝写佩戴位置，避免把 0 固化"
+					);
+					return false;
+				}
 				const req: VitalBiometric = {
 					gender: base.gender,
 					weight: base.weight,
@@ -289,7 +302,8 @@ export class DeviceBiometric {
 				if (sent == false) return false;
 				// 设备收到 0x35 后会整段阻塞数秒：实测期间 0x36 不回、write 回调也延迟 5s。
 				// 等回包/读回只会把「已写入」误判成失败，GATT 发送成功即视为成功；
-				// 本地是乐观值，下次读取（详情页 / 连接初始化）会自然纠正。
+				// 但挂起期间设备还在落盘，立刻断开会让本次写入丢失，等 2.5s 再结束任务。
+				await sleepTimeout(2500);
 				// 只清掉本次写成功的那条暂存；期间用户又选了新值就留着，别把新选择顶掉。
 				const pendingNow = this.pendingWearLocation;
 				if (pendingNow != null && pendingNow == location) {
@@ -387,6 +401,8 @@ export class DeviceBiometric {
 		// 设备收到 0x35 后会挂起数秒（0x36 不回、write 回调延迟），不等回包
 		const sent = await this.device.protocol.setBiometric(info);
 		if (sent == false) return null;
+		// 挂起期间设备还在落盘，立刻断开会让本次写入丢失；等 2.5s 再结束任务。
+		await sleepTimeout(2500);
 		return info;
 		//#endif
 		return null;
