@@ -730,8 +730,8 @@ function attach(r, from, to, failAfter = Infinity, beforeContinue = () => {}) {
 	const queries = [];
 	const send = () => {
 		if (count >= failAfter) return false;
-		reader.latestVitalDataResponse = page(from + count * 120);
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.latestVitalDataResponse = page(from + count * 120);
+		reader.vital.vitalDataResponseSeqValue++;
 		count++;
 		return true;
 	};
@@ -802,8 +802,8 @@ test("an older-direction read starts at the window right end and never accounts"
 	const from = to - 120;
 	await r.prime(from);
 	const { reader, queries } = scriptedReader(r, (step) => {
-		reader.latestVitalDataResponse = page(from, 120);
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.latestVitalDataResponse = page(from, 120);
+		reader.vital.vitalDataResponseSeqValue++;
 		return step == 0;
 	});
 
@@ -827,8 +827,8 @@ test("an older-direction read treats a later page as stalled", async (t) => {
 	const from = to - 600;
 	await r.prime(from);
 	const { reader } = scriptedReader(r, (step) => {
-		reader.latestVitalDataResponse = step == 0 ? page(to - 120, 120) : page(to + 60, 120);
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.latestVitalDataResponse = step == 0 ? page(to - 120, 120) : page(to + 60, 120);
+		reader.vital.vitalDataResponseSeqValue++;
 		return true;
 	});
 
@@ -849,8 +849,8 @@ function readerReturning(r, response) {
 		event: { resetDataIdentifierReassembler() {} },
 		protocol: {
 			async readVitalData() {
-				reader.latestVitalDataResponse = response;
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = response;
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
@@ -938,8 +938,8 @@ test("a page later than the window start confirms the skipped seconds as no-data
 		protocol: {
 			async readVitalData() {
 				// 设备把开头 60 秒没记录的时间直接跳过去了，给的是后面那一页。
-				reader.latestVitalDataResponse = page(from + 60);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(from + 60);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
@@ -979,8 +979,8 @@ test("a device page at the window right edge ends the read as no-data, not as fa
 		protocol: {
 			async readVitalData() {
 				// 设备手上最新的一页就在窗口右端：整个窗口都没有数据。
-				reader.latestVitalDataResponse = page(to, 2);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(to, 2);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
@@ -1022,14 +1022,14 @@ test("a zero start page accounts the whole window and stops the read", async (t)
 		protocol: {
 			async readVitalData() {
 				// 0x3A 回应 0 起点：设备声明没有更多数据。
-				reader.latestVitalDataResponse = {
+				reader.vital.latestVitalDataResponse = {
 					startSec: 0,
 					direction: 0,
 					n: 2,
 					rmssdSdnn: [],
 					vitalData: []
 				};
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
@@ -1058,8 +1058,8 @@ test("persistPage rejection stops the read without saving anything further", asy
 		event: { resetDataIdentifierReassembler() {} },
 		protocol: {
 			async readVitalData(query) {
-				reader.latestVitalDataResponse = page(query.startSec);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(query.startSec);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {

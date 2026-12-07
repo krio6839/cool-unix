@@ -49,7 +49,7 @@ import { DeviceConnection } from "./connection";
 import { DeviceScan } from "./scan";
 import { DeviceProtocol } from "./protocol";
 import { EventHandler } from "./event-handler";
-import { DeviceHistoryReader } from "./history-reader";
+import { DeviceHistoryReader } from "./history";
 import { DeviceBroadcast } from "./broadcast";
 import { DeviceTick } from "./device-tick";
 import { DeviceGattTaskLock } from "./gatt-lock";
@@ -488,6 +488,6 @@ export type {
 	HistoryReadProgress,
 	VitalAutoReadOptions,
 	VitalAutoReadResult
-} from "./history-reader";
+} from "./history";
 export type { SyncReason } from "./types/gatt-types";
 export type { TickReason } from "./device-tick";

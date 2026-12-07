@@ -4,15 +4,15 @@
  * 纯展示逻辑，不碰设备、不碰 DB；从 history-reader 拆出，便于单测。
  */
 
-import { LOG_EVENT_NAMES, LOG_EVENT_TYPE } from "../../bluetooth";
+import { LOG_EVENT_NAMES, LOG_EVENT_TYPE } from "../../../bluetooth";
 import type {
 	EventDataHeaderResponse,
 	LogDataItem,
 	VitalDataPerSecond,
 	VitalDataQueryResponse
-} from "../../bluetooth";
-import { logger } from "../../service/logger";
-import { getParsedNumber, getParsedString } from "../../utils/parse";
+} from "../../../bluetooth";
+import { logger } from "../../../service/logger";
+import { getParsedNumber, getParsedString } from "../../../utils/parse";
 
 const MAX_FORMAT_DETAIL_LINES = 260;
 

@@ -160,8 +160,18 @@ const batteryStatusText = computed((): string => {
 	return `${r.batteryStatusLabel} (${r.voltageV.toFixed(3)}V)`;
 });
 
+// 防重入：上一次 navigateTo 未完成时再点会报 "navigateTo: fail ... locked"。
+let testPageNavigating = false;
+
 function openTest() {
-	router.to("/pages/device/test");
+	if (testPageNavigating == true) return;
+	testPageNavigating = true;
+	router.push({
+		path: "/pages/device/test",
+		complete: () => {
+			testPageNavigating = false;
+		}
+	});
 }
 
 async function applyWearLocation(loc: WearLocation) {

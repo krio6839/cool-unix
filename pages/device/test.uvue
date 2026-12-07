@@ -237,12 +237,12 @@ import type {
 } from "@/.cool";
 import { useUi } from "@/uni_modules/cool-ui";
 import { validateBiometric, waitBiometricResponse } from "@/.cool/store/device";
-import type { VitalAutoReadResult } from "@/.cool/store/device/history-reader";
+import type { VitalAutoReadResult } from "@/.cool/store/device/history";
 import {
 	formatEventAutoBrief,
 	formatEventAutoDetail,
 	formatVitalAutoDetail
-} from "@/.cool/store/device/history-log";
+} from "@/.cool/store/device/history/log";
 import { buildVitalHistoryCsv } from "@/.cool/bluetooth/history/export";
 import { historyBaseline } from "@/.cool/bluetooth/history/baseline";
 import { saveCsvToDownloads } from "@/uni_modules/boom-csv-saver";

@@ -273,15 +273,19 @@ export async function createRuntime(t) {
 		extractCustomAdvVHex: btParser.extractCustomAdvVHex,
 		encodeU8: btBytes.encodeU8
 	};
+	// history/ 子目录的文件比原层级深一层，补上对应的相对路径别名。
+	mocks["../../../bluetooth"] = mocks["../../bluetooth"];
+	mocks["../../../service/logger"] = mocks["../../service/logger"];
+	mocks["../../../utils"] = mocks["../../utils"];
 	state.BluetoothUploader = uploaderModule.namespace.BluetoothUploader;
 	state.uploader = uploader;
-	const readerModule = await load(".cool/store/device/history-reader.ts");
+	const readerModule = await load(".cool/store/device/history/index.ts");
 	await readerModule.evaluate();
 	state.DeviceHistoryReader = readerModule.namespace.DeviceHistoryReader;
 	const tickModule = await load(".cool/store/device/device-tick.ts");
 	await tickModule.evaluate();
 	state.DeviceTick = tickModule.namespace.DeviceTick;
-	const repairModule = await load(".cool/store/device/history-repair.ts");
+	const repairModule = await load(".cool/store/device/history/repair.ts");
 	await repairModule.evaluate();
 	state.historyRepair = repairModule.namespace;
 	state.diagnostics = (await load(".cool/service/diagnostics.ts")).namespace.diagnostics;

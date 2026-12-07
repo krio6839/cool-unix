@@ -61,7 +61,7 @@ const eventHeader = (earliestSn, latestSn) =>
 const eventBatch = (...items) => "00" + items.join("");
 
 test("vital reads do not spread callback options through Android JSON serialization", async () => {
-	const source = await readFile(".cool/store/device/history-reader.ts", "utf8");
+	const source = await readFile(".cool/store/device/history/index.ts", "utf8");
 	const method = source.slice(
 		source.indexOf("private async readVitalRange("),
 		source.indexOf("private async saveVitalPage(")
@@ -237,7 +237,7 @@ test("automatic history repair plans from the baseline cursor, not a task queue"
 	// 节奏只有一个决策点：心跳。分类与推进在设备心跳里决定读不读，
 	// 真正的读取在 history-repair.ts，两者都不再属于一个「sync」模块。
 	const tick = await readFile(".cool/store/device/device-tick.ts", "utf8");
-	const repair = await readFile(".cool/store/device/history-repair.ts", "utf8");
+	const repair = await readFile(".cool/store/device/history/repair.ts", "utf8");
 	assert.equal(tick.includes("historyBaseline.classify("), true);
 	// `classify()` 一次同时推进两个游标，所以「基准」直接取它返回的 `baselineAfter`：
 	// 再单独推一次基准就成了一次 tick 里两个写入者。
@@ -413,7 +413,7 @@ test("broadcast only stores frames and pokes the tick, with no minute concept le
 test("a connection has no duration budget and does nothing special about its own hole", async () => {
 	const scheduler = await readFile(".cool/store/device/gatt-scheduler.ts", "utf8");
 	const tick = await readFile(".cool/store/device/device-tick.ts", "utf8");
-	const repair = await readFile(".cool/store/device/history-repair.ts", "utf8");
+	const repair = await readFile(".cool/store/device/history/repair.ts", "utf8");
 	const connection = await readFile(".cool/store/device/connection.ts", "utf8");
 	// 连接不设时长上限：单次预算存在时，它留下的空洞会被反复转交给下一次连接。
 	assert.equal(scheduler.includes("GATT_FLUSH_BUDGET_MS"), false);
@@ -428,7 +428,7 @@ test("a connection has no duration budget and does nothing special about its own
 });
 
 test("history repair popup still maps a no-data read result to readable text", async () => {
-	const reader = await readFile(".cool/store/device/history-reader.ts", "utf8");
+	const reader = await readFile(".cool/store/device/history/vital.ts", "utf8");
 	const page = await readFile("pages/device/test.uvue", "utf8");
 	// 设备返回段早于目标窗口按“没有数据”收尾，不再是一种失败文案。
 	assert.equal(reader.includes("device history page earlier than target"), false);
@@ -646,7 +646,7 @@ test("protocol popups declare typed emit payloads so the page receives typed obj
 
 test("a history repair uses one continuous 0x3A/0x3B reader", async () => {
 	const page = await readFile("pages/device/test.uvue", "utf8");
-	const reader = await readFile(".cool/store/device/history-reader.ts", "utf8");
+	const reader = await readFile(".cool/store/device/history/vital.ts", "utf8");
 	assert.equal(page.includes("readVitalRangeForward("), true);
 	assert.equal(reader.includes("readVitalRangeForward("), true);
 	// 一整段窗口只建立一次 0x3A 上下文，之后连续 0x3B。
@@ -1133,8 +1133,8 @@ test("history persistence failure reports zero saved and does not start uploadin
 		event: { resetDataIdentifierReassembler() {} },
 		protocol: {
 			async readVitalData() {
-				reader.latestVitalDataResponse = page(1300);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(1300);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			}
 		}
@@ -1523,8 +1523,8 @@ test("automatic history releases GATT without waiting for slow upload responses"
 		protocol: {
 			async readVitalData(query) {
 				// 向更新方向读：首包就该落在窗口起点上，`accountedUntil` 从它开始推进。
-				reader.latestVitalDataResponse = page(query.startSec);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(query.startSec);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
@@ -1581,8 +1581,8 @@ test("forward history starts at the older edge and stops at the newer edge", asy
 	let cursor = 0;
 	let continues = 0;
 	const deliver = () => {
-		reader.latestVitalDataResponse = page(cursor);
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.latestVitalDataResponse = page(cursor);
+		reader.vital.vitalDataResponseSeqValue++;
 		cursor += 120;
 		return true;
 	};
@@ -1622,8 +1622,8 @@ test("onProgress fires once per page with running page and saved-second counts",
 	const r = await createRuntime(t);
 	let cursor = 0;
 	const deliver = () => {
-		reader.latestVitalDataResponse = page(cursor);
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.latestVitalDataResponse = page(cursor);
+		reader.vital.vitalDataResponseSeqValue++;
 		cursor += 120;
 		return true;
 	};
@@ -1659,8 +1659,8 @@ test("readOnly history reads persist pages but never advance the baseline", asyn
 	const queries = [];
 	let cursor = 0;
 	const deliver = () => {
-		reader.latestVitalDataResponse = page(cursor);
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.latestVitalDataResponse = page(cursor);
+		reader.vital.vitalDataResponseSeqValue++;
 		cursor += 120;
 		return true;
 	};
@@ -1725,15 +1725,15 @@ test("recent window queries from the baseline and excludes future seconds", asyn
 			async readVitalData(value) {
 				queries.push(value);
 				cursor = value.startSec;
-				reader.latestVitalDataResponse = page(cursor);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(cursor);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
 				continues++;
 				cursor += 120;
-				reader.latestVitalDataResponse = page(cursor);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(cursor);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			}
 		}
@@ -1919,7 +1919,7 @@ test("automatic event read stops at the already-read globalSn instead of exhaust
 	assert.equal(continueCount, 1, "到达已读序号后不应再发 0x3D");
 	assert.equal(read.status, "DONE");
 	assert.equal(read.pages, 1);
-	assert.equal(read.items.length, 10, "本批数据应完整保留在结果里");
+	assert.equal(read.items.length, 9, "已读的 globalSn=200 应被过滤，只保留 9 条新事件");
 });
 
 test("a manual read does not advance the stored event globalSn", async (t) => {
@@ -2428,8 +2428,8 @@ test("a page beyond the window ends the read as confirmed no-data instead of a f
 			async readVitalData() {
 				// 设备把整个窗口都跳过去了：这在向更新方向读时是「窗口内没有记录」的
 				// 正常结论，不是超时，也不能把失败区间写到窗口之外。
-				reader.latestVitalDataResponse = page(1400);
-				reader.vitalDataResponseSeqValue++;
+				reader.vital.latestVitalDataResponse = page(1400);
+				reader.vital.vitalDataResponseSeqValue++;
 				return true;
 			},
 			async continueReadVitalData() {
@@ -2463,9 +2463,9 @@ test("a cycling history page reports PAGE_STALLED with an exact failed range", a
 	const starts = [1000, 1000, 1000];
 	let responseIndex = 0;
 	function deliver() {
-		reader.latestVitalDataResponse = page(starts[responseIndex]);
+		reader.vital.latestVitalDataResponse = page(starts[responseIndex]);
 		responseIndex++;
-		reader.vitalDataResponseSeqValue++;
+		reader.vital.vitalDataResponseSeqValue++;
 		return true;
 	}
 	const device = {
@@ -2871,7 +2871,7 @@ test("device pages render the decoupled protocol-health warning", async () => {
 test("the repair popup offers only the full-window read", async () => {
 	const popup = await readFile("pages/device/components/HistoryRepairPopup.uvue", "utf8");
 	const page = await readFile("pages/device/test.uvue", "utf8");
-	const repair = await readFile(".cool/store/device/history-repair.ts", "utf8");
+	const repair = await readFile(".cool/store/device/history/repair.ts", "utf8");
 	// 「设备不回」不再是需要跨连接记住的状态：没有审计记录，也就没有「已放弃页」列表
 	// 和逐页重读入口，弹窗只剩「把 `[B, 记账上限)` 读一整段」这一件事。
 	assert.equal(popup.includes("已放弃历史页"), false);

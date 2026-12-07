@@ -6,10 +6,10 @@
  *
  * 不 import Device：只依赖 RangeReader，可配假 reader 独立测试。
  */
-import { historyBaseline, formatHistorySec } from "../../bluetooth/history/baseline";
-import { logger } from "../../service/logger";
-import type { RangeReader, VitalAutoReadResult } from "./history-reader";
-import type { DeviceProtocolProbe } from "./protocol-probe";
+import { historyBaseline, formatHistorySec } from "../../../bluetooth/history/baseline";
+import { logger } from "../../../service/logger";
+import type { RangeReader, VitalAutoReadResult } from "./index";
+import type { DeviceProtocolProbe } from "../protocol-probe";
 
 export type HistoryRepairStopReason = "COMPLETE" | "DEVICE_UNRESPONSIVE" | "LOCAL_FAILURE";
 
