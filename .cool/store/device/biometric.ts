@@ -290,8 +290,6 @@ export class DeviceBiometric {
 				// 设备收到 0x35 后会整段阻塞数秒：实测期间 0x36 不回、write 回调也延迟 5s。
 				// 等回包/读回只会把「已写入」误判成失败，GATT 发送成功即视为成功；
 				// 本地是乐观值，下次读取（详情页 / 连接初始化）会自然纠正。
-				return true;
-				// 写回包或读回响应都会走 event-handler → applyInfo，本地位置已同步
 				// 只清掉本次写成功的那条暂存；期间用户又选了新值就留着，别把新选择顶掉。
 				const pendingNow = this.pendingWearLocation;
 				if (pendingNow != null && pendingNow == location) {
