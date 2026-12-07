@@ -34,6 +34,9 @@
 				<cl-list-item :label="t('佩戴位置')" arrow hoverable @tap="openWearLocationPicker">
 					<cl-text>{{ currentWearLocationLabel }}</cl-text>
 				</cl-list-item>
+				<cl-list-item :label="t('生物识别')" arrow hoverable @tap="openBiometricEditor">
+					<cl-text>{{ biometricSummary }}</cl-text>
+				</cl-list-item>
 			</cl-list>
 			<!-- #endif -->
 
@@ -77,6 +80,49 @@
 			:options="wearLocationOptions"
 			:show-trigger="false"
 		></cl-select>
+
+		<!-- 生物识别编辑弹窗 -->
+		<cl-popup v-model="biometricVisible" direction="center" size="86%" :title="t('生物识别')">
+			<view class="px-4 py-3">
+				<cl-form label-position="top">
+					<cl-form-item :label="t('年龄')">
+						<cl-input
+							v-model="biometricForm.age"
+							type="number"
+							:placeholder="t('10-99 岁')"
+						></cl-input>
+					</cl-form-item>
+					<cl-form-item :label="t('性别')">
+						<cl-select v-model="biometricForm.gender" :options="genderOptions"></cl-select>
+					</cl-form-item>
+					<cl-form-item :label="t('身高(cm)')">
+						<cl-input
+							v-model="biometricForm.heightCm"
+							type="number"
+							:placeholder="t('100-280')"
+						></cl-input>
+					</cl-form-item>
+					<cl-form-item :label="t('体重(kg)')">
+						<cl-input
+							v-model="biometricForm.weightKg"
+							type="number"
+							:placeholder="t('10-650')"
+						></cl-input>
+					</cl-form-item>
+					<cl-form-item :label="t('静息心率(bpm)')">
+						<cl-input
+							v-model="biometricForm.bhr"
+							type="number"
+							:placeholder="t('28-240')"
+						></cl-input>
+					</cl-form-item>
+				</cl-form>
+				<text class="text-xs text-gray-500 mb-3">
+					{{ t("用于心率/血氧算法校准，请按实际身体数据填写") }}
+				</text>
+				<cl-button @tap="onSaveBiometric">{{ t("保存") }}</cl-button>
+			</view>
+		</cl-popup>
 		<!-- #endif -->
 	</cl-page>
 </template>
@@ -85,8 +131,13 @@
 import { ref, computed } from "vue";
 import { router, t, useStore } from "@/.cool";
 import { useUi, type ClSelectOption } from "@/uni_modules/cool-ui";
-import { getWearLocationLabel, getWearLocationOptions } from "@/.cool/store/device";
+import {
+	getWearLocationLabel,
+	getWearLocationOptions,
+	validateBiometric
+} from "@/.cool/store/device";
 import type { WearLocation, WearLocationOption } from "@/.cool/store/device";
+import type { VitalBiometric } from "@/.cool/bluetooth";
 // #ifndef H5
 import DeviceHealthWarning from "./components/DeviceHealthWarning.uvue";
 // #endif
@@ -109,6 +160,96 @@ const currentWearLocationLabel = computed((): string => {
 	deviceStore.stateVersion.value;
 	return t(getWearLocationLabel(deviceStore.biometric.currentWearLocation));
 });
+
+/* ===== 生物识别 ===== */
+
+type BiometricForm = {
+	age: string;
+	gender: number;
+	heightCm: string;
+	weightKg: string;
+	bhr: string;
+};
+
+const biometricVisible = ref(false);
+const biometricForm = ref<BiometricForm>({
+	age: "0",
+	gender: 0,
+	heightCm: "0",
+	weightKg: "0",
+	bhr: "0"
+});
+
+const genderOptions: ClSelectOption[] = [
+	{ label: t("女"), value: 0 },
+	{ label: t("男"), value: 1 }
+];
+
+const biometricSummary = computed((): string => {
+	deviceStore.stateVersion.value;
+	const info = deviceStore.biometric.info.value;
+	if (info == null) return "—";
+	const gender = info.gender == 1 ? t("男") : t("女");
+	return `${info.age}${t("岁")} · ${gender} · ${Math.round(info.height / 100)}cm · ${Math.round(info.weight / 100)}kg`;
+});
+
+function openBiometricEditor() {
+	const info = deviceStore.biometric.info.value;
+	if (info != null) {
+		biometricForm.value = {
+			age: info.age.toString(),
+			gender: info.gender,
+			heightCm: Math.round(info.height / 100).toString(),
+			weightKg: Math.round(info.weight / 100).toString(),
+			bhr: info.bhr.toString()
+		};
+	}
+	biometricVisible.value = true;
+}
+
+async function saveBiometric() {
+	const f = biometricForm.value;
+	const info: VitalBiometric = {
+		gender: f.gender,
+		weight: Math.round(parseFloat(f.weightKg) * 100),
+		height: Math.round(parseFloat(f.heightCm) * 100),
+		age: parseInt(f.age),
+		ppgPosition: deviceStore.biometric.currentWearLocation,
+		bhr: parseInt(f.bhr)
+	};
+	const check = validateBiometric(info);
+	if (check.ok == false) {
+		ui.showToast({ message: check.message, type: "error" });
+		return;
+	}
+	biometricVisible.value = false;
+	ui.showLoading(t("正在写入，设备可能重启，请稍候…"));
+	let saved: VitalBiometric | null = null;
+	try {
+		saved = await deviceStore.biometric.write(info);
+	} finally {
+		ui.hideLoading();
+	}
+	if (saved != null) {
+		ui.showToast({ message: t("已提交，设备可能挂起数分钟，请稍后重新连接"), type: "success" });
+	} else {
+		ui.showToast({ message: t("写入未确认，设备可能已挂起，请稍后重试"), type: "error" });
+	}
+}
+
+function onSaveBiometric() {
+	ui.showConfirm({
+		title: t("设置生物识别"),
+		message: t(
+			"修改年龄、性别、身高、体重、静息心率后，设备可能重启并挂起 5-10 分钟，期间无法连接；仅切换佩戴位置不受影响。确认设置？"
+		),
+		callback(action) {
+			if (action == "confirm") {
+				saveBiometric();
+			}
+		}
+	});
+}
 
 const deviceNameText = computed((): string => {
 	deviceStore.stateVersion.value;
