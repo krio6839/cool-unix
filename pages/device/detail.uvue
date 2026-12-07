@@ -208,6 +208,15 @@ function openBiometricEditor() {
 	biometricVisible.value = true;
 }
 
+function finishBiometricWrite(saved: VitalBiometric | null) {
+	ui.hideLoading();
+	if (saved != null) {
+		ui.showToast({ message: t("已提交，设备可能挂起数分钟，请稍后重新连接"), type: "success" });
+	} else {
+		ui.showToast({ message: t("写入未确认，设备可能已挂起，请稍后重试"), type: "error" });
+	}
+}
+
 async function saveBiometric() {
 	const f = biometricForm.value;
 	const info: VitalBiometric = {
@@ -233,15 +242,6 @@ async function saveBiometric() {
 	}
 	// await 的续体不在主线程，UI 收尾交给 deferUi 回主线程队列。
 	deferUi(() => finishBiometricWrite(saved));
-}
-
-function finishBiometricWrite(saved: VitalBiometric | null) {
-	ui.hideLoading();
-	if (saved != null) {
-		ui.showToast({ message: t("已提交，设备可能挂起数分钟，请稍后重新连接"), type: "success" });
-	} else {
-		ui.showToast({ message: t("写入未确认，设备可能已挂起，请稍后重试"), type: "error" });
-	}
 }
 
 function onSaveBiometric() {
