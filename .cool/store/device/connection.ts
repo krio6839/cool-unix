@@ -633,9 +633,12 @@ export class DeviceConnection {
 		this.device.protocol.characteristics.clear();
 		this.device.protocol.writeCharUuid = "";
 		this.device.protocol.notifyCharUuid = "";
-		this.device.realtime.value = null;
 		bluetoothUploader.clearDeviceInfo();
-		this.device.touchState();
+		// 断开回调里同步清实时值会和布局线程撞（FlexNode 子节点错位），延后一帧。
+		setTimeout(() => {
+			this.device.realtime.value = null;
+			this.device.touchState();
+		}, 0);
 	}
 
 }
