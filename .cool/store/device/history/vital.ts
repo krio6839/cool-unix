@@ -37,6 +37,43 @@ const DEFAULT_PAGE_DELAY_MS = 250;
 const VITAL_READ_MINUTES = 2;
 const VITAL_READ_DIRECTION = 1;
 
+/**
+ * 一次补录读的会话。
+ *
+ * 以前这些字段是 `readVitalRange` 里的十几个局部变量，靠闭包被 `persistPage` 读写；
+ * 收进一个对象后，参数传递和状态变更都在明面上。
+ */
+type VitalReadSession = {
+	label: string;
+	startSec: number;
+	anchor: number;
+	direction: number;
+	minutes: number;
+	/** 是否推进基准：只读观测、向更早读、起点晚于 B，三种情况都是 false。 */
+	account: boolean;
+	readOlder: boolean;
+	boundDeviceId: string;
+	retainResponses: boolean;
+	onProgress: ((pages: number, saved: number) => void) | null;
+	externalStop: (() => boolean) | null;
+	// 进度
+	saved: number;
+	confirmed: number;
+	pages: number;
+	/** 已经「记账或确认」到的那一端：向更新方向是右端，向更早方向是左端。 */
+	accountedUntil: number;
+	lastStart: number;
+	stopRead: boolean;
+	// 诊断
+	pageSeconds: number;
+	validSeconds: number;
+	invalidSeconds: number;
+	startedAt: number;
+	// 失败
+	failure: string;
+	saveOk: boolean;
+	pageStalled: boolean;
+};
 
 export class VitalReader {
 	latestVitalDataResponse: VitalDataQueryResponse | null = null;
@@ -102,240 +139,309 @@ export class VitalReader {
 		anchor: number,
 		options: VitalRangeReadOptions | null
 	): Promise<VitalAutoReadResult> {
-		const boundDeviceId = this.device.boundDeviceId;
-		if (boundDeviceId == "") return this.makeVitalResult("STOPPED", "no bound device", 0, []);
+		if (this.device.boundDeviceId == "")
+			return this.makeVitalResult("STOPPED", "no bound device", 0, []);
 		if (anchor <= startSec)
 			return this.makeVitalResult("STOPPED", "read window is empty", 0, []);
-		let retainResponses = false;
-		let externalStop: (() => boolean) | null = null;
-		let direction = VITAL_READ_DIRECTION;
-		let minutes = VITAL_READ_MINUTES;
-		let onProgress: ((pages: number, saved: number) => void) | null = null;
-		if (options != null) {
-			if (options.retainResponses == true) retainResponses = true;
-			if (options.shouldStop != null) externalStop = options.shouldStop!;
-			if (options.direction != null) direction = options.direction!;
-			if (options.minutes != null && options.minutes! > 0) minutes = options.minutes!;
-			if (options.onProgress != null) onProgress = options.onProgress!;
-		}
-		const readOlder = direction == VITAL_DIRECTION_OLDER;
-		// 记账判定放在占用 GATT 任务之前：这中间只有一次读库，但它会抛，抛了就没有 finally
-		// 去 `endGattTask`，通道会一直显示为忙。
-		const currentBaseline = await historyBaseline.getBaseline();
-		const readOnly = options != null && options.readOnly == true;
-		// `B` 只向上推进：向更早方向读的整段都在 `B` 以下，一步都不能记账。
-		// 只读观测的窗口与 `B` 无关，同样一步都不记账——测试读数据不能改正式补录状态。
-		const account = readOnly == false && readOlder == false && startSec <= currentBaseline;
-		if (readOnly == true) {
-			logger.info(
-				"bluetooth",
-				`[BOOM-HISTORY] ${label}只读观测，不推进基准: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, B=${formatHistorySec(currentBaseline)}`
-			);
-		} else if (readOlder == true) {
-			logger.info(
-				"bluetooth",
-				`[BOOM-HISTORY] ${label}向更早读取，本轮只落库不记账: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, B=${formatHistorySec(currentBaseline)}`
-			);
-		} else if (account == false) {
-			logger.warn(
-				"bluetooth",
-				`[BOOM-HISTORY] ${label}起点晚于基准，本轮只落库不记账: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, B=${formatHistorySec(currentBaseline)}`
-			);
-		}
+
+		// 记账判定放在占用 GATT 任务之前：这中间只有一次读库，但它会抛，
+		// 抛了就没有 finally 去 `endGattTask`，通道会一直显示为忙。
+		const session = await this.createVitalReadSession(label, startSec, anchor, options);
 		if (this.device.beginGattTask("vitalHistory") == false)
 			return this.makeVitalResult("STOPPED", "gatt busy", 0, []);
+
 		this.history.setDisplaySuspended(true);
-		let saved = 0;
-		let saveOk = true;
-		let stopRead = false;
-		let confirmed = 0;
-		let readPages = 0;
-		let lastStart = 0;
-		let failure = "";
-		let pageStalled = false;
-		/** 已经「记账或确认」到的那一端：向更新方向是右端，向更早方向是左端。 */
-		let accountedUntil = readOlder == true ? anchor : startSec;
-		// 页层诊断计数：累计到整段结束一并打印，逐页打印会把诊断缓冲区冲掉。
-		let pageSeconds = 0;
-		let validSeconds = 0;
-		let invalidSeconds = 0;
-		const startedAt = Date.now();
 		try {
 			logger.info(
 				"bluetooth",
-				`[BOOM-HISTORY] ${label}开始: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, minutes=${minutes}, direction=${direction}, 记账=${account}`
+				`[BOOM-HISTORY] ${label}开始: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, minutes=${session.minutes}, direction=${session.direction}, 记账=${session.account}`
 			);
 			const result = await this.readVitalPages({
 				// 0x3A 的起点是「从哪一秒开始翻页」：向更新读是窗口左端，向更早读是窗口右端。
-				startSec: readOlder == true ? anchor : startSec,
-				direction: direction,
-				minutes: minutes,
+				startSec: session.readOlder ? anchor : startSec,
+				direction: session.direction,
+				minutes: session.minutes,
 				maxPages: 0,
 				timeoutMs: DEFAULT_TIMEOUT_MS,
 				pageDelayMs: DEFAULT_PAGE_DELAY_MS,
-				retainResponses: retainResponses,
-				shouldStop: () => {
-					if (stopRead) return true;
-					if (this.device.boundDeviceId != boundDeviceId) return true;
-					return externalStop != null && externalStop!();
-				},
-				persistPage: async (response) => {
-					try {
-						if (this.device.boundDeviceId != boundDeviceId)
-							throw new Error("绑定设备已改变");
-						const nowSec = Math.floor(Date.now() / 1000);
-						if (response.startSec == 0) {
-							// 设备声明 `startSec` 之后没有更多数据：剩下整段确认无数据。
-							if (account == true) {
-								await historyBaseline.advanceAccounted(anchor, nowSec);
-								confirmed += anchor - accountedUntil;
-								logger.info(
-									"bluetooth",
-									`[BOOM-HISTORY] 设备无数据确认: window=${formatHistorySec(accountedUntil)}~${formatHistorySec(anchor)}, confirmed秒=${anchor - accountedUntil}`
-								);
-							}
-							stopRead = true;
-							return true;
-						}
-						if (lastStart > 0) {
-							const stalled =
-								readOlder == true
-									? response.startSec >= lastStart
-									: response.startSec <= lastStart;
-							if (stalled) {
-								pageStalled = true;
-								failure =
-									readOlder == true
-										? "历史页面未向更早时间推进"
-										: "历史页面未向更晚时间推进";
-								logger.warn(
-									"bluetooth",
-									`[BOOM-HISTORY] ${label}页面停滞: previous=${formatHistorySec(lastStart)}, current=${formatHistorySec(response.startSec)}, 倒退=${lastStart - response.startSec}s`
-								);
-								return false;
-							}
-						}
-						if (
-							response.n <= 0 ||
-							response.n > 2 ||
-							response.rmssdSdnn.length != response.n
-						)
-							throw new Error("历史页面结构无效");
-						if (readOlder == false && response.startSec >= anchor) {
-							// 设备直接跳到窗口右端之外：`[accountedUntil, anchor)` 整段无数据。
-							// 按「没返回就是没有」收尾，不当作读取失败。
-							if (account == true) {
-								await historyBaseline.advanceAccounted(anchor, nowSec);
-								confirmed += anchor - accountedUntil;
-								logger.info(
-									"bluetooth",
-									`[BOOM-HISTORY] 设备跳到窗口之后，按无数据收尾: page=${formatHistorySec(response.startSec)}, window=${formatHistorySec(accountedUntil)}~${formatHistorySec(anchor)}, confirmed秒=${anchor - accountedUntil}`
-								);
-							}
-							stopRead = true;
-							return true;
-						}
-						if (response.startSec > accountedUntil) {
-							// 跳页确认：设备把没记录的这段直接略过（关机 / 未佩戴）。正常路径，
-							// 不是失败——按「设备已确认无数据」记账，`B` 才能越过它继续往前。
-							if (account == true) {
-								await historyBaseline.advanceAccounted(
-									Math.min(anchor, response.startSec),
-									nowSec
-								);
-								confirmed += response.startSec - accountedUntil;
-								logger.info(
-									"bluetooth",
-									`[BOOM-HISTORY] 设备跳过无数据段: ${formatHistorySec(accountedUntil)}~${formatHistorySec(response.startSec)}, confirmed秒=${response.startSec - accountedUntil}`
-								);
-							}
-						}
-						for (let i = 0; i < response.vitalData.length; i++) {
-							pageSeconds++;
-							if (response.vitalData[i].valid == true) validSeconds++;
-							else invalidSeconds++;
-						}
-					saved += await this.saveVitalPage(response, startSec, anchor, account);
-					readPages++;
-					if (onProgress != null) onProgress(readPages, saved);
-					lastStart = response.startSec;
-						// 覆盖边界跟着页走：页声明的范围就是「设备回答过这一段」，哪怕整页
-						// 都是全 FF 也要推进，否则下一轮又来读同一段。向更早读时页终点在
-						// 起点之前，边界要取页起点。
-						const pageEnd = response.startSec + response.n * 60;
-						if (readOlder == true) {
-							if (response.startSec < accountedUntil)
-								accountedUntil = response.startSec;
-						} else if (pageEnd > accountedUntil) {
-							accountedUntil = pageEnd;
-						}
-						stopRead =
-							readOlder == true ? accountedUntil <= startSec : accountedUntil >= anchor;
-						return true;
-					} catch (error) {
-						saveOk = false;
-						failure = `${error}`;
-						logger.error("bluetooth", `[BOOM-HISTORY] ${label}页面处理失败`, error);
-						return false;
-					}
-				}
+				retainResponses: session.retainResponses,
+				shouldStop: () => this.shouldStopVitalRead(session),
+				persistPage: (response) => this.persistVitalPage(session, response)
 			});
-			result.savedRecords = saved;
-			result.uploadScheduled = saved > 0;
-			result.saveOk = saveOk;
-			result.skippedAccounting = account == false;
-			// 页面重复/回跳与无回复超时是不同状态，但由补录层复用同一页级失败策略。
-			if (pageStalled == true) result.status = "PAGE_STALLED";
-			if (result.status == "TIMEOUT" || result.status == "PAGE_STALLED") {
-				// 失败的是「最近一次收到的页之后（或之前）那一页」；首包就失败则退化成
-				// 窗口靠近起点的那一页。补录层用这个区间在日志里指出设备卡在哪一页。
-				if (readOlder == true) {
-					const failedTo = lastStart > 0 ? lastStart : anchor;
-					result.failedFromSec = Math.max(startSec, failedTo - minutes * 60);
-					result.failedToSec = failedTo;
-				} else {
-					const failedFrom = lastStart > 0 ? lastStart : startSec;
-					result.failedFromSec = failedFrom;
-					result.failedToSec = Math.min(anchor, failedFrom + minutes * 60);
-				}
-			}
-			if (
-				result.status == "STOPPED" &&
-				result.message == "stopped by caller" &&
-				stopRead &&
-				saveOk
-			) {
-				result.status = "DONE";
-				result.message = "target window complete";
-			}
-			// 一页都没读到、也没走到确认分支，说明设备既没给页也没声明没数据。
-			if (result.status == "DONE" && saved == 0 && confirmed == 0)
-				result.message = "range read made no progress";
-			if (failure != "") result.message = failure;
-			logger.info(
-				"bluetooth",
-				`[BOOM-HISTORY] ${label}结束: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, status=${result.status}, pages=${result.pages}, 秒记录=${pageSeconds}, 有效秒=${validSeconds}, 全FF秒=${invalidSeconds}, 落库=${saved}, 已记账=${confirmed}s, elapsed=${Math.round((Date.now() - startedAt) / 1000)}s`
-			);
-			if (
-				result.status == "TIMEOUT" ||
-				result.status == "PAGE_STALLED" ||
-				result.status == "SEND_FAILED" ||
-				saveOk == false
-			) {
-				logger.warn(
-					"bluetooth",
-					`[BOOM-HISTORY] ${label}失败: window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, status=${result.status}, pages=${result.pages}, message=${result.message}`
-				);
-			}
-			return result;
+			return this.finishVitalRead(session, result);
 		} catch (error) {
 			logger.error("bluetooth", `[BOOM-HISTORY] ${label}异常: ${error}`);
 			throw error;
 		} finally {
-			if (saved > 0) bluetoothUploader.scheduleUpload();
+			if (session.saved > 0) bluetoothUploader.scheduleUpload();
 			this.history.setDisplaySuspended(false);
 			this.device.endGattTask("vitalHistory");
 		}
+	}
+
+	/* ===== 读会话 ===== */
+
+	private async createVitalReadSession(
+		label: string,
+		startSec: number,
+		anchor: number,
+		options: VitalRangeReadOptions | null
+	): Promise<VitalReadSession> {
+		let direction = VITAL_READ_DIRECTION;
+		let minutes = VITAL_READ_MINUTES;
+		let retainResponses = false;
+		let onProgress: ((pages: number, saved: number) => void) | null = null;
+		let externalStop: (() => boolean) | null = null;
+		let readOnly = false;
+		if (options != null) {
+			if (options.direction != null) direction = options.direction!;
+			if (options.minutes != null && options.minutes! > 0) minutes = options.minutes!;
+			if (options.retainResponses == true) retainResponses = true;
+			if (options.onProgress != null) onProgress = options.onProgress!;
+			if (options.shouldStop != null) externalStop = options.shouldStop!;
+			if (options.readOnly == true) readOnly = true;
+		}
+		const readOlder = direction == VITAL_DIRECTION_OLDER;
+		const currentBaseline = await historyBaseline.getBaseline();
+		// `B` 只向上推进：向更早方向读的整段都在 `B` 以下，一步都不能记账。
+		// 只读观测的窗口与 `B` 无关，同样一步都不记账——测试读数据不能改正式补录状态。
+		const account = readOnly == false && readOlder == false && startSec <= currentBaseline;
+		this.logReadMode(label, startSec, anchor, currentBaseline, readOnly, readOlder, account);
+		return {
+			label,
+			startSec,
+			anchor,
+			direction,
+			minutes,
+			account,
+			readOlder,
+			boundDeviceId: this.device.boundDeviceId,
+			retainResponses,
+			onProgress,
+			externalStop,
+			saved: 0,
+			confirmed: 0,
+			pages: 0,
+			accountedUntil: readOlder ? anchor : startSec,
+			lastStart: 0,
+			stopRead: false,
+			pageSeconds: 0,
+			validSeconds: 0,
+			invalidSeconds: 0,
+			startedAt: Date.now(),
+			failure: "",
+			saveOk: true,
+			pageStalled: false
+		};
+	}
+
+	private logReadMode(
+		label: string,
+		startSec: number,
+		anchor: number,
+		baseline: number,
+		readOnly: boolean,
+		readOlder: boolean,
+		account: boolean
+	): void {
+		const window =
+			`window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, B=${formatHistorySec(baseline)}`;
+		if (readOnly == true) {
+			logger.info("bluetooth", `[BOOM-HISTORY] ${label}只读观测，不推进基准: ${window}`);
+			return;
+		}
+		if (readOlder == true) {
+			logger.info("bluetooth", `[BOOM-HISTORY] ${label}向更早读取，本轮只落库不记账: ${window}`);
+			return;
+		}
+		if (account == false)
+			logger.warn("bluetooth", `[BOOM-HISTORY] ${label}起点晚于基准，本轮只落库不记账: ${window}`);
+	}
+
+	private shouldStopVitalRead(session: VitalReadSession): boolean {
+		if (session.stopRead == true) return true;
+		if (this.device.boundDeviceId != session.boundDeviceId) return true;
+		return session.externalStop != null && session.externalStop!();
+	}
+
+	/* ===== 单页处理 ===== */
+
+	/**
+	 * 处理一页。返回 false 表示落库失败、应停止本轮（`readVitalPages` 会转成 STOPPED）；
+	 * 正常读完/确认无数据都返回 true，靠 `session.stopRead` 结束循环。
+	 */
+	private async persistVitalPage(
+		session: VitalReadSession,
+		response: VitalDataQueryResponse
+	): Promise<boolean> {
+		try {
+			if (this.device.boundDeviceId != session.boundDeviceId)
+				throw new Error("绑定设备已改变");
+			if (response.startSec == 0) {
+				await this.confirmNoData(session, session.anchor, "设备无数据确认");
+				session.stopRead = true;
+				return true;
+			}
+			if (this.detectPageStall(session, response) == true) return false;
+			this.assertPageStructure(response);
+			if (session.readOlder == false && response.startSec >= session.anchor) {
+				await this.confirmNoData(session, session.anchor, "设备跳到窗口之后，按无数据收尾");
+				session.stopRead = true;
+				return true;
+			}
+			if (response.startSec > session.accountedUntil)
+				await this.confirmNoData(
+					session,
+					Math.min(session.anchor, response.startSec),
+					"设备跳过无数据段"
+				);
+			await this.persistPageRows(session, response);
+			return true;
+		} catch (error) {
+			session.saveOk = false;
+			session.failure = `${error}`;
+			logger.error("bluetooth", `[BOOM-HISTORY] ${session.label}页面处理失败`, error);
+			return false;
+		}
+	}
+
+	/** 页面没有继续推进：同一页重复或往回跳，按失败停本轮。 */
+	private detectPageStall(
+		session: VitalReadSession,
+		response: VitalDataQueryResponse
+	): boolean {
+		if (session.lastStart <= 0) return false;
+		const stalled = session.readOlder
+			? response.startSec >= session.lastStart
+			: response.startSec <= session.lastStart;
+		if (stalled == false) return false;
+		session.pageStalled = true;
+		session.failure = session.readOlder
+			? "历史页面未向更早时间推进"
+			: "历史页面未向更晚时间推进";
+		logger.warn(
+			"bluetooth",
+			`[BOOM-HISTORY] ${session.label}页面停滞: previous=${formatHistorySec(session.lastStart)}, current=${formatHistorySec(response.startSec)}`
+		);
+		return true;
+	}
+
+	private assertPageStructure(response: VitalDataQueryResponse): void {
+		if (response.n <= 0 || response.n > 2 || response.rmssdSdnn.length != response.n)
+			throw new Error("历史页面结构无效");
+	}
+
+	/**
+	 * 确认 `[accountedUntil, untilSec)` 这一段设备没有数据，把它记进 B。
+	 *
+	 * 无效秒（全 `FF`）不写 `broadcast_data`，但它们同样是「设备确认这里没有」，
+	 * 所以整段仍然让 `B` 前进。若只有取到数据才算数，设备确实没记录的那一分钟
+	 * 会永远不合格、`B` 永远卡死。
+	 */
+	private async confirmNoData(
+		session: VitalReadSession,
+		untilSec: number,
+		reason: string
+	): Promise<void> {
+		if (session.account == false) return;
+		await historyBaseline.advanceAccounted(untilSec, Math.floor(Date.now() / 1000));
+		const span = untilSec - session.accountedUntil;
+		session.confirmed += span;
+		logger.info(
+			"bluetooth",
+			`[BOOM-HISTORY] ${session.label}${reason}: window=${formatHistorySec(session.accountedUntil)}~${formatHistorySec(untilSec)}, confirmed秒=${span}`
+		);
+	}
+
+	/** 落一页 + 推进可确认范围 + 记进度。 */
+	private async persistPageRows(
+		session: VitalReadSession,
+		response: VitalDataQueryResponse
+	): Promise<void> {
+		for (let i = 0; i < response.vitalData.length; i++) {
+			session.pageSeconds++;
+			if (response.vitalData[i].valid == true) session.validSeconds++;
+			else session.invalidSeconds++;
+		}
+		session.saved += await this.saveVitalPage(
+			response,
+			session.startSec,
+			session.anchor,
+			session.account
+		);
+		session.pages++;
+		if (session.onProgress != null) session.onProgress!(session.pages, session.saved);
+		session.lastStart = response.startSec;
+
+		const pageEnd = response.startSec + response.n * 60;
+		if (session.readOlder == true) {
+			if (response.startSec < session.accountedUntil)
+				session.accountedUntil = response.startSec;
+		} else if (pageEnd > session.accountedUntil) {
+			session.accountedUntil = pageEnd;
+		}
+		session.stopRead = session.readOlder
+			? session.accountedUntil <= session.startSec
+			: session.accountedUntil >= session.anchor;
+	}
+
+	/* ===== 收尾 ===== */
+
+	private finishVitalRead(
+		session: VitalReadSession,
+		result: VitalAutoReadResult
+	): VitalAutoReadResult {
+		result.savedRecords = session.saved;
+		result.uploadScheduled = session.saved > 0;
+		result.saveOk = session.saveOk;
+		result.skippedAccounting = session.account == false;
+		// 页面重复/回跳与无回复超时是不同状态，但由补录层复用同一页级失败策略。
+		if (session.pageStalled == true) result.status = "PAGE_STALLED";
+		if (result.status == "TIMEOUT" || result.status == "PAGE_STALLED")
+			this.fillFailedWindow(session, result);
+		if (
+			result.status == "STOPPED" &&
+			result.message == "stopped by caller" &&
+			session.stopRead == true &&
+			session.saveOk == true
+		) {
+			result.status = "DONE";
+			result.message = "target window complete";
+		}
+		// 一页都没读到、也没走到确认分支，说明设备既没给页也没声明没数据。
+		if (result.status == "DONE" && session.saved == 0 && session.confirmed == 0)
+			result.message = "range read made no progress";
+		if (session.failure != "") result.message = session.failure;
+
+		logger.info(
+			"bluetooth",
+			`[BOOM-HISTORY] ${session.label}结束: window=${formatHistorySec(session.startSec)}~${formatHistorySec(session.anchor)}, status=${result.status}, pages=${result.pages}, 秒记录=${session.pageSeconds}, 有效秒=${session.validSeconds}, 全FF秒=${session.invalidSeconds}, 落库=${session.saved}, 已记账=${session.confirmed}s, elapsed=${Math.round((Date.now() - session.startedAt) / 1000)}s`
+		);
+		if (
+			result.status == "TIMEOUT" ||
+			result.status == "PAGE_STALLED" ||
+			result.status == "SEND_FAILED" ||
+			session.saveOk == false
+		) {
+			logger.warn(
+				"bluetooth",
+				`[BOOM-HISTORY] ${session.label}失败: window=${formatHistorySec(session.startSec)}~${formatHistorySec(session.anchor)}, status=${result.status}, pages=${result.pages}, message=${result.message}`
+			);
+		}
+		return result;
+	}
+
+	/** 失败的是「最近一次收到的页之后（或之前）那一页」；首包就失败则退化成窗口靠近起点的那一页。 */
+	private fillFailedWindow(session: VitalReadSession, result: VitalAutoReadResult): void {
+		if (session.readOlder == true) {
+			const failedTo = session.lastStart > 0 ? session.lastStart : session.anchor;
+			result.failedFromSec = Math.max(session.startSec, failedTo - session.minutes * 60);
+			result.failedToSec = failedTo;
+			return;
+		}
+		const failedFrom = session.lastStart > 0 ? session.lastStart : session.startSec;
+		result.failedFromSec = failedFrom;
+		result.failedToSec = Math.min(session.anchor, failedFrom + session.minutes * 60);
 	}
 
 	/**
@@ -455,18 +561,7 @@ export class VitalReader {
 			if (options.shouldStop != null && options.shouldStop!() == true) {
 				return this.makeVitalResult("STOPPED", "stopped by caller", page, responses);
 			}
-
-			if (response.startSec == 0) {
-				if (options.onProgress != null) {
-					options.onProgress!({ phase: "done", page, message: "no-more-data" });
-				}
-				return this.makeVitalResult("DONE", "no more data", page, responses);
-			}
-
 			if (page >= maxPages) {
-				if (options.onProgress != null) {
-					options.onProgress!({ phase: "limit", page, message: "max-pages" });
-				}
 				return this.makeVitalResult("LIMIT", "max pages reached", page, responses);
 			}
 
@@ -524,5 +619,4 @@ export class VitalReader {
 		}
 		return null;
 	}
-
 }
