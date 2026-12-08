@@ -7,17 +7,26 @@
 import { logger } from "../../../service/logger";
 import type { Device } from "../index";
 
-const BROADCAST_TIME_SYNC_DRIFT_SEC = 60;
-const BROADCAST_TIME_SYNC_CONFIRM_MS = 5 * 1000;
-const BROADCAST_TIME_SYNC_COOLDOWN_MS = 60 * 1000;
-const BROADCAST_TIME_DRIFT_SEC = 10;
-const RECENT_GATT_TIME_SYNC_SUPPRESS_MS = 60 * 1000;
+/** 偏差达到这个秒数才算「设备时钟漂了」；小于它按正常抖动忽略。 */
+const DRIFT_CONFIRM_SEC = 60;
+/** 偏差要连续存在这么久才确认。单帧不下结论——BLE 缓存积压会伪造出同样的偏差。 */
+const DRIFT_CONFIRM_MS = 5 * 1000;
+/** 两次校时间的最小间隔，避免每帧都往队列里投 0x33。 */
+const SYNC_COOLDOWN_MS = 60 * 1000;
+/** GATT 读回的时间与手机相差在这个秒数内，算「刚校过、可信」。 */
+const GATT_TRUST_SEC = 10;
+/** 最近一次 GATT notify 在这个窗口内，才认为 GATT 时间仍然新鲜。 */
+const GATT_TRUST_WINDOW_MS = 60 * 1000;
 
 export class BroadcastTimeSync {
 	private device: Device;
+	/** 上次真正投递校时任务的时刻（毫秒），用于冷却。 */
 	private lastAttemptAt: number = 0;
+	/** 上次「冷却中跳过」日志的时刻，避免每帧一条 warn。 */
 	private lastSkipLogAt: number = 0;
+	/** 偏差第一次出现的时刻；0 表示当前没有待确认的偏差。 */
 	private driftSinceAt: number = 0;
+	/** 偏差第一次出现时的秒数，只用于日志。 */
 	private driftSec: number = 0;
 
 	constructor(device: Device) {
@@ -25,21 +34,27 @@ export class BroadcastTimeSync {
 	}
 
 	/**
-	 * 返回是否真的投递了校时任务（冷却中被吞掉的返回 false）。
+	 * 投递一次校时任务。
 	 *
-	 * 调用方靠这个返回值区分「已经安排校时」和「只是把帧丢了」，否则日志会把冷却期
-	 * 说成「正在尝试校时」，排查时完全误导。
+	 * @param diffSec 设备 UTC 与手机的偏差秒数，正数表示设备慢
+	 * @param sourceUtc 触发这次校时的广播 UTC，0 表示不是广播触发（探活路径）
+	 * @returns 是否真的投递了任务；冷却中被吞掉返回 false
 	 */
 	tryEnqueue(diffSec: number, sourceUtc: number): boolean {
 		if (this.device.boundDeviceId == "") return false;
 		const nowMs = Date.now();
-		if (nowMs - this.lastAttemptAt < BROADCAST_TIME_SYNC_COOLDOWN_MS) return false;
+		if (nowMs - this.lastAttemptAt < SYNC_COOLDOWN_MS) return false;
 		this.lastAttemptAt = nowMs;
 		this.device.scheduler.enqueueTimeSync(diffSec, sourceUtc);
 		return true;
 	}
 
-	/** 广播侧请求校时：刚有过可信的 GATT 时间就不重复校。 */
+	/**
+	 * 广播侧请求校时：刚有过可信的 GATT 时间就不重复校。
+	 *
+	 * @param diffSec 当前帧算出的偏差秒数
+	 * @param broadcastUtc 当前帧的广播 UTC
+	 */
 	requestFromBroadcast(diffSec: number, broadcastUtc: number): boolean {
 		const nowSec = Math.floor(Date.now() / 1000);
 		if (this.hasRecentGoodGattTimestamp(nowSec) == true) return false;
@@ -60,6 +75,7 @@ export class BroadcastTimeSync {
 		logger.info("bluetooth", "[BOOM-ADV] 校时冷却已重置");
 	}
 
+	/** 校时成功：清掉待确认偏差。 */
 	markOk(): void {
 		this.clearDrift();
 	}
@@ -71,9 +87,12 @@ export class BroadcastTimeSync {
 	 * 单帧算出来的偏差和真偏一模一样，据此校时纯属误判——这时候探活读回的设备时间往往
 	 * 和手机一秒不差。缓存积压的特征是它自己会消失：下一帧 `utc` 追上手机时间，偏差归零；
 	 * 真偏差则每一帧都在，且不会因为多等几秒而缩小。
+	 *
+	 * @param diffSec 当前帧算出的偏差秒数
+	 * @param utc 当前帧的广播 UTC，仅用于日志
 	 */
 	isDriftConfirmed(diffSec: number, utc: number): boolean {
-		if (diffSec < BROADCAST_TIME_SYNC_DRIFT_SEC) {
+		if (diffSec < DRIFT_CONFIRM_SEC) {
 			this.clearDrift();
 			return false;
 		}
@@ -87,38 +106,52 @@ export class BroadcastTimeSync {
 			);
 			return false;
 		}
-		return now - this.driftSinceAt >= BROADCAST_TIME_SYNC_CONFIRM_MS;
+		return now - this.driftSinceAt >= DRIFT_CONFIRM_MS;
 	}
 
+	/** 待确认偏差已经持续了多久（毫秒）；没有待确认偏差返回 0。 */
 	driftElapsedMs(): number {
 		if (this.driftSinceAt == 0) return 0;
 		return Date.now() - this.driftSinceAt;
 	}
 
+	/** 首次观察到偏差时的秒数，只用于日志展示。 */
 	getDriftSec(): number {
 		return this.driftSec;
 	}
 
-	/** 冷却期内的跳过日志按 5 秒节流，避免每帧一条 warn 冲掉有用日志。 */
+	/**
+	 * 冷却期内的跳过日志按 5 秒节流，避免每帧一条 warn 冲掉有用日志。
+	 *
+	 * @param nowMs 当前时刻（毫秒）
+	 * @returns 是否应该打这条日志
+	 */
 	shouldLogSkip(nowMs: number): boolean {
 		if (nowMs - this.lastSkipLogAt < 5000) return false;
 		this.lastSkipLogAt = nowMs;
 		return true;
 	}
 
+	/** 清掉待确认偏差（连续多帧没有偏差、或校时成功后调用）。 */
 	clearDrift(): void {
 		this.driftSinceAt = 0;
 		this.driftSec = 0;
 	}
 
+	/**
+	 * GATT 刚读回的时间是否可信。
+	 *
+	 * @param nowSec 当前手机时间（秒）
+	 * @returns GATT 时间与手机差在 `GATT_TRUST_SEC` 内、且最近有 notify，返回 true
+	 */
 	private hasRecentGoodGattTimestamp(nowSec: number): boolean {
 		const boomSec = this.device.event.boomTimestamp.value;
 		if (boomSec <= 0) return false;
 		let diffSec = nowSec - boomSec;
 		if (diffSec < 0) diffSec = 0 - diffSec;
-		if (diffSec > BROADCAST_TIME_DRIFT_SEC) return false;
+		if (diffSec > GATT_TRUST_SEC) return false;
 		const lastNotifyAt = this.device.event.lastNotifyAtValue;
 		if (lastNotifyAt <= 0) return false;
-		return Date.now() - lastNotifyAt < RECENT_GATT_TIME_SYNC_SUPPRESS_MS;
+		return Date.now() - lastNotifyAt < GATT_TRUST_WINDOW_MS;
 	}
 }
