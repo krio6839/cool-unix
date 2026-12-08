@@ -139,14 +139,17 @@ export class DeviceBroadcast {
 		//#ifndef H5
 		if (this.device.boundDeviceId == "") return;
 		if (d.deviceId != this.device.boundDeviceId) return;
+		this.onBoundDeviceFound(d);
+		//#endif
+	}
+
+	/** 绑定设备的额外副作用：缓存名字、更新上传器设备信息，然后照常解析广播。 */
+	private onBoundDeviceFound(d: DeviceInfo): void {
 		const name = d.name ?? d.localName ?? "";
 		this.device.saveBoundDeviceName(name);
 		this.device.scan.cacheFoundDevice(d, name);
-		if (name != "") {
-			bluetoothUploader.setDeviceInfo(name, this.device.boundDeviceId);
-		}
+		if (name != "") bluetoothUploader.setDeviceInfo(name, this.device.boundDeviceId);
 		this.tryParseBroadcast(d);
-		//#endif
 	}
 
 	handleGattBroadcastData(vHex: string): void {
@@ -157,10 +160,9 @@ export class DeviceBroadcast {
 		}
 		const r: RealtimeBroadcast = toRealtimeBroadcast(parsed);
 		const ctx = this.makeGattPacketContext(vHex);
-		if (this.handleInvalidBroadcastTime(ctx, r) == true) {
-			return;
-		}
-		this.acceptBroadcastRecord(ctx, r);
+		if (this.handleInvalidBroadcastTime(ctx, r) == true) return;
+		// GATT 来源不可能是绑定广播（source=gatt），isBound 直接给 false。
+		this.acceptBroadcastRecord(ctx, r, false);
 	}
 
 	handleBoundDeviceList(devices: DeviceInfo[]): void {
@@ -248,16 +250,12 @@ export class DeviceBroadcast {
 		if (parsed != null) {
 			const r: RealtimeBroadcast = toRealtimeBroadcast(parsed);
 			const ctx = this.makeBroadcastPacketContext(d, hex, vHex);
-			if (this.handleStaleScannerBroadcast(ctx, r) == true) {
-				return;
-			}
-			if (this.handleInvalidBroadcastTime(ctx, r) == true) {
-				return;
-			}
-			if (this.shouldSkipBoundBroadcastDuplicate(ctx, r) == true) {
-				return;
-			}
-			this.acceptBroadcastRecord(ctx, r);
+			// 绑定广播的判定只算一次，往下传，避免每个阶段重复比较 source/boundId/deviceId。
+			const isBound = this.isBoundBroadcastRecord(ctx);
+			if (this.handleStaleScannerBroadcast(ctx, r) == true) return;
+			if (this.handleInvalidBroadcastTime(ctx, r) == true) return;
+			if (this.acceptBoundBroadcastUtc(ctx, r, isBound) == true) return;
+			this.acceptBroadcastRecord(ctx, r, isBound);
 		} else if (this.isBoundBroadcastScanning() == true) {
 			logger.info(
 				"bluetooth",
@@ -298,8 +296,12 @@ export class DeviceBroadcast {
 		} as BroadcastPacketContext;
 	}
 
-	private acceptBroadcastRecord(ctx: BroadcastPacketContext, r: RealtimeBroadcast): void {
-		if (this.isBoundBroadcastRecord(ctx) == true) {
+	private acceptBroadcastRecord(
+		ctx: BroadcastPacketContext,
+		r: RealtimeBroadcast,
+		isBound: boolean
+	): void {
+		if (isBound == true) {
 			this.markBroadcastRecoveryOk();
 		}
 		this.markBroadcastEventNotice(ctx.deviceId, r);
@@ -319,12 +321,15 @@ export class DeviceBroadcast {
 	/**
 	 * BLE 回调会在 1 秒周期附近抖动，不能按手机接收间隔过滤，否则 700~999ms 到达的
 	 * 下一设备秒会被误丢。只对设备 UTC 相同的绑定广播去重；新 UTC 始终接收。
+	 *
+	 * 返回 true 表示这一帧与上一帧同 UTC、应跳过；顺便把「最近在场时刻」推进到当前。
 	 */
-	private shouldSkipBoundBroadcastDuplicate(
+	private acceptBoundBroadcastUtc(
 		ctx: BroadcastPacketContext,
-		r: RealtimeBroadcast
+		r: RealtimeBroadcast,
+		isBound: boolean
 	): boolean {
-		if (this.isBoundBroadcastRecord(ctx) == false) return false;
+		if (isBound == false) return false;
 		if (r.utc == this.lastAcceptedBoundBroadcastUtc) return true;
 		this.lastAcceptedBoundBroadcastUtc = r.utc;
 		this.lastBroadcastSeenAt = Date.now();
@@ -343,9 +348,8 @@ export class DeviceBroadcast {
 			this.staleBroadcastRepeatCount = 0;
 			return false;
 		}
-		if (this.lastBroadcastUtc <= 0) return false;
-		if (r.utc > this.lastBroadcastUtc) return false;
-		if (ctx.vHex != this.lastBroadcastVHex) return false;
+		// 只有「UTC 没前进 + V 完全一样」才算陈旧缓存帧；其余一律放行。
+		if (this.isStaleCachedBroadcast(ctx, r) == false) return false;
 		this.staleBroadcastRepeatCount = this.staleBroadcastRepeatCount + 1;
 		if (this.staleBroadcastRepeatCount < STALE_BROADCAST_REPEAT_THRESHOLD) return false;
 		this.publishDebugInfoByDevice(ctx, r);
@@ -356,6 +360,12 @@ export class DeviceBroadcast {
 		);
 		this.restartBoundBroadcastScan("stale packet");
 		return true;
+	}
+
+	private isStaleCachedBroadcast(ctx: BroadcastPacketContext, r: RealtimeBroadcast): boolean {
+		if (this.lastBroadcastUtc <= 0) return false;
+		if (r.utc > this.lastBroadcastUtc) return false;
+		return ctx.vHex == this.lastBroadcastVHex;
 	}
 
 	private restartBoundBroadcastScan(reason: string): void {
@@ -663,13 +673,16 @@ export class DeviceBroadcast {
 			rssi: ctx.rssi,
 			deviceId: ctx.deviceId
 		});
-		if (record != null) {
-			// 同一行既是展示数据也是待上传数据：落库成功就同步刷新首页四张卡。
-			realtime.setBroadcastRecord(record);
-			// 广播只采集：落库成功后喊一声心跳，由它决定判不判、传不传。
-			// 这里不认识「分钟」「判定」「上传」任何一个概念——节奏全部收敛在 device-tick.ts。
-			this.device.tick.poke("broadcast");
+		if (record == null) {
+			// 落库失败：回退去重标记，让同秒下一帧重试，别让这一秒静默丢失。
+			if (this.lastStoredBroadcastSec == sec) this.lastStoredBroadcastSec = 0;
+			return;
 		}
+		// 同一行既是展示数据也是待上传数据：落库成功就同步刷新首页四张卡。
+		realtime.setBroadcastRecord(record);
+		// 广播只采集：落库成功后喊一声心跳，由它决定判不判、传不传。
+		// 这里不认识「分钟」「判定」「上传」任何一个概念——节奏全部收敛在 device-tick.ts。
+		this.device.tick.poke("broadcast");
 	}
 
 	private getBroadcastTimestamp(r: RealtimeBroadcast): number {
