@@ -95,6 +95,12 @@ export class EventReader {
 				logEventItems("[BOOM] 事件批次明细(0x3D)", items, 12);
 				if (items.length > 0) {
 					this.eventDataListRaw = this.eventDataListRaw.concat(items);
+					// 展示用的累积列表只保留最近 500 条，长连接/大量事件时不会只增不减。
+					if (this.eventDataListRaw.length > 500) {
+						this.eventDataListRaw = this.eventDataListRaw.slice(
+							this.eventDataListRaw.length - 500
+						);
+					}
 					if (this.history.isDisplaySuspended() == false) {
 						this.history.eventDataList.value = this.eventDataListRaw.slice();
 					}
