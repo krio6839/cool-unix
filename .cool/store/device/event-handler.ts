@@ -122,6 +122,10 @@ export class EventHandler {
 	 */
 	handleNotifyData(value: ArrayBuffer): void {
 		const hexData = arrayBufferToHexString(value);
+		// 历史批量读时 notify 可能快于处理；队列无上限会只增不减吃内存，超出就丢最旧的帧。
+		if (this._notifyQueue.length >= 512) {
+			this._notifyQueue.shift();
+		}
 		this._notifyQueue.push(hexData);
 		this.drainNotifyQueue();
 	}
