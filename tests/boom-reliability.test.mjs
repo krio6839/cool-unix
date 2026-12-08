@@ -3068,7 +3068,7 @@ test("a burst of cached broadcast frames does not trigger a time sync", async (t
 	assert.equal(syncs.length, 0);
 	// 追上来的一帧是可信的，同时把待确认的偏差清掉。
 	assert.equal(broadcast.handleInvalidBroadcastTime(ctx, frame(1)), false);
-	assert.equal(broadcast.timeSyncDriftSinceAt, 0);
+	assert.equal(broadcast.timeSync.driftElapsedMs(), 0);
 
 	// 真偏差：每一帧都在，且等再久也不会缩小 —— 要等够确认窗口才校时。
 	assert.equal(broadcast.handleInvalidBroadcastTime(ctx, frame(600)), true);

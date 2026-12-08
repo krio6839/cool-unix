@@ -13,6 +13,7 @@ import { realtime } from "../realtime";
 import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { Device } from "./index";
 import { BroadcastEventSync } from "./broadcast/event-sync";
+import { BroadcastTimeSync } from "./broadcast/time-sync";
 import type { BroadcastDebugInfo, BroadcastPacketContext } from "./types/broadcast-types";
 import { logger } from "../../service/logger";
 
@@ -53,23 +54,14 @@ export class DeviceBroadcast {
 	 */
 	private lastBroadcastSeenAt: number = 0;
 	private lastBoundScanDebugAt: number = 0;
-	private lastTimeSyncAttemptAt: number = 0;
-	/**
-	 * 冷却期内「本条已丢但校时被跳过」的上次日志时刻。
-	 *
-	 * 设备时钟偏几年时每一帧都会走到确认分支，不节流就是每 100ms 一条同样的 warn，
-	 * 把真正有用的日志冲掉。
-	 */
-	private lastTimeSyncSkipLogAt: number = 0;
 	private eventSync: BroadcastEventSync;
+	private timeSync: BroadcastTimeSync;
 	/**
 	 * 「第一帧看起来偏了」的时刻与当时的偏差。
 	 *
 	 * 见 `isTimeSyncDriftConfirmed()`：单帧偏差不算数，要等到后面的帧仍然偏、且已经
 	 * 持续 `BROADCAST_TIME_SYNC_CONFIRM_MS` 才认。0 表示当前没有待确认的偏差。
 	 */
-	private timeSyncDriftSinceAt: number = 0;
-	private timeSyncDriftSec: number = 0;
 	private lastBroadcastUtc: number = 0;
 	private lastBroadcastVHex: string = "";
 	private staleBroadcastRepeatCount: number = 0;
@@ -80,6 +72,7 @@ export class DeviceBroadcast {
 	constructor(device: Device) {
 		this.device = device;
 		this.eventSync = new BroadcastEventSync(device);
+		this.timeSync = new BroadcastTimeSync(device);
 		this.eventSync.hydrate();
 	}
 
@@ -445,69 +438,35 @@ export class DeviceBroadcast {
 	 */
 	private handleInvalidBroadcastTime(ctx: BroadcastPacketContext, r: RealtimeBroadcast): boolean {
 		if (this.isBroadcastUtcUsable(r) == true) {
-			this.clearTimeSyncDriftCandidate();
+			this.timeSync.clearDrift();
 			return false;
 		}
 		this.publishDebugInfoByDevice(ctx, r);
 		const diffSec = this.getBroadcastUtcDiffSec(r);
-		if (this.isTimeSyncDriftConfirmed(diffSec, r.utc) == true) {
-			const requested = this.requestTimeSyncFromBroadcast(diffSec, r.utc);
-			if (requested == true) {
-				logger.warn(
-					"bluetooth",
-					`[BOOM-ADV] 广播 UTC 不可信，丢弃本条数据并投递校时: device=${ctx.deviceId}, diff=${diffSec}s, 首次偏差=${this.timeSyncDriftSec}s, utc=${r.utc}`
-				);
-			} else if (Date.now() - this.lastTimeSyncSkipLogAt >= 5000) {
-				this.lastTimeSyncSkipLogAt = Date.now();
-				logger.warn(
-					"bluetooth",
-					`[BOOM-ADV] 广播 UTC 不可信，丢弃本条数据（校时冷却中）: device=${ctx.deviceId}, diff=${diffSec}s, utc=${r.utc}`
-				);
-			}
-		} else {
+		// 偏差还没跨帧确认：先观察，下一帧再看，别拿单帧下结论。
+		if (this.timeSync.isDriftConfirmed(diffSec, r.utc) == false) {
 			logger.warn(
 				"bluetooth",
-				`[BOOM-ADV] 广播 UTC 滞后，丢弃本条缓存数据并继续观察: device=${ctx.deviceId}, diff=${diffSec}s, utc=${r.utc}, 已持续=${this.getTimeSyncDriftElapsedMs()}ms`
+				`[BOOM-ADV] 广播 UTC 滞后，丢弃本条缓存数据并继续观察: device=${ctx.deviceId}, diff=${diffSec}s, utc=${r.utc}, 已持续=${this.timeSync.driftElapsedMs()}ms`
+			);
+			return true;
+		}
+		if (this.timeSync.requestFromBroadcast(diffSec, r.utc) == true) {
+			logger.warn(
+				"bluetooth",
+				`[BOOM-ADV] 广播 UTC 不可信，丢弃本条数据并投递校时: device=${ctx.deviceId}, diff=${diffSec}s, 首次偏差=${this.timeSync.getDriftSec()}s, utc=${r.utc}`
+			);
+			return true;
+		}
+		if (this.timeSync.shouldLogSkip(Date.now()) == true) {
+			logger.warn(
+				"bluetooth",
+				`[BOOM-ADV] 广播 UTC 不可信，丢弃本条数据（校时冷却中）: device=${ctx.deviceId}, diff=${diffSec}s, utc=${r.utc}`
 			);
 		}
 		return true;
 	}
 
-	/**
-	 * 判「设备时钟真的偏了」必须跨帧确认，不能拿单帧的 `receivedAt - utc` 下结论。
-	 *
-	 * BLE 扫描缓存会把积压的广播一次性倒出来：同一秒内进来好几帧，`utc` 却横跨几十秒，
-	 * 单帧算出来的偏差和真偏一模一样，据此校时纯属误判——这时候探活读回的设备时间往往
-	 * 和手机一秒不差。缓存积压的特征是它自己会消失：下一帧 `utc` 追上手机时间，偏差归零；
-	 * 真偏差则每一帧都在，且不会因为多等几秒而缩小。
-	 */
-	private isTimeSyncDriftConfirmed(diffSec: number, utc: number): boolean {
-		if (diffSec < BROADCAST_TIME_SYNC_DRIFT_SEC) {
-			this.clearTimeSyncDriftCandidate();
-			return false;
-		}
-		const now = Date.now();
-		if (this.timeSyncDriftSinceAt == 0) {
-			this.timeSyncDriftSinceAt = now;
-			this.timeSyncDriftSec = diffSec;
-			logger.warn(
-				"bluetooth",
-				`[BOOM-ADV] 广播 UTC 偏差首次出现，先跨帧确认再校时: diff=${diffSec}s, utc=${utc}`
-			);
-			return false;
-		}
-		return now - this.timeSyncDriftSinceAt >= BROADCAST_TIME_SYNC_CONFIRM_MS;
-	}
-
-	private getTimeSyncDriftElapsedMs(): number {
-		if (this.timeSyncDriftSinceAt == 0) return 0;
-		return Date.now() - this.timeSyncDriftSinceAt;
-	}
-
-	private clearTimeSyncDriftCandidate(): void {
-		this.timeSyncDriftSinceAt = 0;
-		this.timeSyncDriftSec = 0;
-	}
 
 	/**
 	 * 校时的唯一入口：冷却期内返回 false，否则入队并占住冷却。
@@ -515,48 +474,17 @@ export class DeviceBroadcast {
 	 * 广播和 GATT 探活两条来源共用它。探活那条是给「连接态」兜底的——连接期间扫描是停的，
 	 * 收不到广播，设备 RTC 真偏了也不会有人发现，而探活本来就每轮读回一次设备时间。
 	 */
+	/** 校时入口：外部（scheduler / index）通过门面调到这里。 */
 	tryEnqueueTimeSync(diffSec: number, sourceUtc: number): boolean {
-		if (this.device.boundDeviceId == "") return false;
-		const nowMs = Date.now();
-		if (nowMs - this.lastTimeSyncAttemptAt < BROADCAST_TIME_SYNC_COOLDOWN_MS) {
-			return false;
-		}
-		this.lastTimeSyncAttemptAt = nowMs;
-		this.device.scheduler.enqueueTimeSync(diffSec, sourceUtc);
-		return true;
+		return this.timeSync.tryEnqueue(diffSec, sourceUtc);
 	}
 
-	/**
-	 * 返回是否真的投递了校时任务（冷却中被吞掉的返回 false）。
-	 *
-	 * 调用方靠这个返回值区分「已经安排校时」和「只是把帧丢了」，否则日志会把冷却期
-	 * 说成「正在尝试校时」，排查时完全误导。
-	 */
-	private requestTimeSyncFromBroadcast(
-		diffSec: number,
-		broadcastUtc: number
-	): boolean {
-		const nowSec = Math.floor(Date.now() / 1000);
-		if (this.hasRecentGoodGattTimestamp(nowSec) == true) return false;
-		return this.tryEnqueueTimeSync(diffSec, broadcastUtc);
-	}
-
-	/**
-	 * 清掉校时冷却与跨帧确认进度。
-	 *
-	 * 删除设备会让在途的校时任务连同 GATT 通道一起作废，那次「尝试」根本没把 0x33 发
-	 * 出去。冷却如果照常计时，重新绑定后要再等满 60 秒才会校时，这段时间设备回的
-	 * 全是 2000 年的时间轴，整帧整帧地丢。新绑定同理：换了设备，旧的冷却不该带过来。
-	 */
 	resetTimeSyncThrottle(): void {
-		this.lastTimeSyncAttemptAt = 0;
-		this.lastTimeSyncSkipLogAt = 0;
-		this.clearTimeSyncDriftCandidate();
-		logger.info("bluetooth", "[BOOM-ADV] 校时冷却已重置");
+		this.timeSync.resetThrottle();
 	}
 
 	markTimeSyncOk(): void {
-		this.clearTimeSyncDriftCandidate();
+		this.timeSync.markOk();
 	}
 
 	markBoundDeviceUnavailable(): void {
@@ -573,17 +501,6 @@ export class DeviceBroadcast {
 	}
 
 	/* ===== 入库 / 实时值 / 调试日志 ===== */
-
-	private hasRecentGoodGattTimestamp(nowSec: number): boolean {
-		const boomSec = this.device.event.boomTimestamp.value;
-		if (boomSec <= 0) return false;
-		let diffSec = nowSec - boomSec;
-		if (diffSec < 0) diffSec = 0 - diffSec;
-		if (diffSec > BROADCAST_TIME_DRIFT_SEC) return false;
-		const lastNotifyAt = this.device.event.lastNotifyAtValue;
-		if (lastNotifyAt <= 0) return false;
-		return Date.now() - lastNotifyAt < RECENT_GATT_TIME_SYNC_SUPPRESS_MS;
-	}
 
 	private async storeBroadcastRecordByDevice(
 		ctx: BroadcastPacketContext,
