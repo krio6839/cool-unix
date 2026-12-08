@@ -189,12 +189,17 @@ export class BluetoothUploader {
 	 * @returns 是否上传成功
 	 */
 	async uploadSleepData(): Promise<boolean> {
+		// 查询前抢锁：并发调用不必各查一次同一批未上传记录。
+		if (this.sleepUploading == true) return false;
+		this.sleepUploading = true;
 		try {
 			const unuploadedSleepData = await bluetoothDataManager.getUnuploadedSleepData();
 			return await this.uploadSleepRecords(unuploadedSleepData);
 		} catch (error) {
 			logger.error("bluetooth", "睡眠上传检查失败:", error);
 			return false;
+		} finally {
+			this.sleepUploading = false;
 		}
 	}
 
@@ -216,13 +221,6 @@ export class BluetoothUploader {
 		}
 		// 睡眠行主键就是 reportTimestamp，日志与上传标记都用它，不再引入一套 id。
 		const timestamps = sleepDataList.map((item) => item.reportTimestamp);
-		if (this.sleepUploading == true) {
-			logger.info(
-				"bluetooth",
-				`[BOOM-UPLOAD] 睡眠上传跳过: 原因=上一轮睡眠上传未结束, count=${sleepDataList.length}, times=${timestamps}`
-			);
-			return false;
-		}
 		if (this.deviceAddress == "") {
 			logger.info(
 				"bluetooth",
@@ -231,7 +229,6 @@ export class BluetoothUploader {
 			return false;
 		}
 
-		this.sleepUploading = true;
 		try {
 			// 一个请求只有一个 `timezone`，datas 里每条的 `time` 都按它格式化。
 			// 睡眠链路原本用手机本地时区格式化、请求体却写固定时区，手机时区不是
@@ -286,8 +283,6 @@ export class BluetoothUploader {
 				error
 			);
 			return false;
-		} finally {
-			this.sleepUploading = false;
 		}
 	}
 
