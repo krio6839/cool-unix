@@ -242,6 +242,9 @@ export class EventReader {
 		let header: EventDataHeaderResponse | null = null;
 		let page = 0;
 		const startListCount = this.eventDataListRaw.length;
+		// header / page / startListCount 每次返回都要带，用闭包收掉，调用只关心 status 和 message。
+		const finish = (status: HistoryReadStatus, message: string): EventAutoReadResult =>
+			this.makeEventResult(status, message, header, page, startListCount);
 
 		if (options.onProgress != null) {
 			options.onProgress!({ phase: "0x3C", page, message: "start" });
@@ -253,26 +256,10 @@ export class EventReader {
 			startSec: options.startSec,
 			endSec: options.endSec
 		});
-		if (ok == false) {
-			return this.makeEventResult(
-				"SEND_FAILED",
-				"0x3C send failed",
-				header,
-				page,
-				startListCount
-			);
-		}
+		if (ok == false) return finish("SEND_FAILED", "0x3C send failed");
 
 		header = await this.waitForEventHeader(beforeHeaderSeq, timeoutMs);
-		if (header == null) {
-			return this.makeEventResult(
-				"TIMEOUT",
-				"wait event header timeout",
-				header,
-				page,
-				startListCount
-			);
-		}
+		if (header == null) return finish("TIMEOUT", "wait event header timeout");
 		if (options.onHeader != null) {
 			options.onHeader!(header);
 		}
@@ -280,7 +267,7 @@ export class EventReader {
 			if (options.onProgress != null) {
 				options.onProgress!({ phase: "done", page, message: "empty-header" });
 			}
-			return this.makeEventResult("DONE", "no event data", header, page, startListCount);
+			return finish("DONE", "no event data");
 		}
 
 		// 已读到的最大 globalSn。设备倒序返回（最新在前），读到 <= 它的条目即可收敛。
@@ -294,27 +281,13 @@ export class EventReader {
 		this.eventReadHitSn = 0;
 
 		while (true) {
-			if (options.shouldStop != null && options.shouldStop!() == true) {
-				return this.makeEventResult(
-					"STOPPED",
-					"stopped by caller",
-					header,
-					page,
-					startListCount
-				);
-			}
+			if (options.shouldStop != null && options.shouldStop!() == true)
+				return finish("STOPPED", "stopped by caller");
 
 			if (page >= maxPages) {
-				if (options.onProgress != null) {
+				if (options.onProgress != null)
 					options.onProgress!({ phase: "limit", page, message: "max-pages" });
-				}
-				return this.makeEventResult(
-					"LIMIT",
-					"max pages reached",
-					header,
-					page,
-					startListCount
-				);
+				return finish("LIMIT", "max pages reached");
 			}
 
 			const beforeListSeq = this.eventDataListSeqValue;
@@ -322,44 +295,21 @@ export class EventReader {
 			if (options.onProgress != null) {
 				options.onProgress!({ phase: "0x3D", page, message: "continue" });
 			}
-			if (options.shouldStop != null && options.shouldStop!() == true) {
-				return this.makeEventResult(
-					"STOPPED",
-					"stopped by caller",
-					header,
-					page,
-					startListCount
-				);
-			}
+			if (options.shouldStop != null && options.shouldStop!() == true)
+				return finish("STOPPED", "stopped by caller");
 			if (pageDelayMs > 0) {
 				await sleepTimeout(pageDelayMs);
 			}
 
 			ok = await this.device.protocol.continueReadEventData(options.maxCount);
-			if (ok == false) {
-				return this.makeEventResult(
-					"SEND_FAILED",
-					"0x3D send failed",
-					header,
-					page,
-					startListCount
-				);
-			}
+			if (ok == false) return finish("SEND_FAILED", "0x3D send failed");
 
 			const batchCount = await this.waitForEventBatch(
 				beforeListSeq,
 				beforeListCount,
 				timeoutMs
 			);
-			if (batchCount == null) {
-				return this.makeEventResult(
-					"TIMEOUT",
-					"wait event batch timeout",
-					header,
-					page,
-					startListCount
-				);
-			}
+			if (batchCount == null) return finish("TIMEOUT", "wait event batch timeout");
 
 			page++;
 			const list = this.eventDataListRaw;
@@ -368,15 +318,8 @@ export class EventReader {
 				options.onBatch!(batch, page);
 			}
 
-			if (options.shouldStop != null && options.shouldStop!() == true) {
-				return this.makeEventResult(
-					"STOPPED",
-					"stopped by caller",
-					header,
-					page,
-					startListCount
-				);
-			}
+			if (options.shouldStop != null && options.shouldStop!() == true)
+				return finish("STOPPED", "stopped by caller");
 
 			// 事件按 globalSn 倒序返回（最新在前）：过滤时一旦命中已读水位，
 			// 后续页只会更旧，立即收敛，不再发 0x3D。
@@ -388,14 +331,14 @@ export class EventReader {
 				if (options.onProgress != null) {
 					options.onProgress!({ phase: "done", page, message: "sn-reached" });
 				}
-				return this.makeEventResult("DONE", "sn reached", header, page, startListCount);
+				return finish("DONE", "sn reached");
 			}
 
 			if (batchCount <= 0 || batchCount < options.maxCount) {
 				if (options.onProgress != null) {
 					options.onProgress!({ phase: "done", page, message: "no-more-data" });
 				}
-				return this.makeEventResult("DONE", "no more data", header, page, startListCount);
+				return finish("DONE", "no more data");
 			}
 		}
 	}
