@@ -14,6 +14,7 @@ import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { Device } from "./index";
 import { BroadcastEventSync } from "./broadcast/event-sync";
 import { BroadcastTimeSync } from "./broadcast/time-sync";
+import { BroadcastHealth } from "./broadcast/health";
 import type { BroadcastDebugInfo, BroadcastPacketContext } from "./types/broadcast-types";
 import { logger } from "../../service/logger";
 
@@ -28,9 +29,6 @@ const BROADCAST_TIME_SYNC_CONFIRM_MS = 5 * 1000;
 const BROADCAST_TIME_SYNC_COOLDOWN_MS = 60 * 1000;
 const RECENT_GATT_TIME_SYNC_SUPPRESS_MS = 60 * 1000;
 const STALE_BROADCAST_REPEAT_THRESHOLD = 3;
-const BROADCAST_HARD_RECOVERY_RESTART_THRESHOLD = 3;
-const BROADCAST_RECOVERY_ERROR_TEXT =
-	"未收到设备广播，请确认设备在附近、电量充足且系统蓝牙权限正常";
 
 export class DeviceBroadcast {
 	private device: Device;
@@ -56,6 +54,7 @@ export class DeviceBroadcast {
 	private lastBoundScanDebugAt: number = 0;
 	private eventSync: BroadcastEventSync;
 	private timeSync: BroadcastTimeSync;
+	private health: BroadcastHealth;
 	/**
 	 * 「第一帧看起来偏了」的时刻与当时的偏差。
 	 *
@@ -65,14 +64,13 @@ export class DeviceBroadcast {
 	private lastBroadcastUtc: number = 0;
 	private lastBroadcastVHex: string = "";
 	private staleBroadcastRepeatCount: number = 0;
-	private consecutiveBroadcastRestartCount: number = 0;
-	private hardRecoveryPendingValidation: boolean = false;
 	private broadcastScanRestartBusy: boolean = false;
 
 	constructor(device: Device) {
 		this.device = device;
 		this.eventSync = new BroadcastEventSync(device);
 		this.timeSync = new BroadcastTimeSync(device);
+		this.health = new BroadcastHealth(device);
 		this.eventSync.hydrate();
 	}
 
@@ -353,9 +351,8 @@ export class DeviceBroadcast {
 	}
 
 	private async restartBoundBroadcastScanAsync(reason: string): Promise<void> {
-		const hardRecover = this.shouldUseHardBroadcastRecovery(reason);
 		try {
-			await this.device.scan.restartBoundBroadcastScan(reason, hardRecover);
+			await this.health.restartScan(reason);
 		} catch (e) {
 			logger.warn("bluetooth", "[BOOM-ADV] 重启广播扫描失败:", e);
 		} finally {
@@ -364,60 +361,8 @@ export class DeviceBroadcast {
 		}
 	}
 
-	private shouldUseHardBroadcastRecovery(reason: string): boolean {
-		// 连续失败可能是「扫描真坏了」，也可能是「设备离场、周围没有 BLE 帧」。后者重建
-		// 扫描栈/实例/适配器纯属空耗，还会清空发现表制造 10002。离场判定统一走 presence。
-		if (this.device.presence.isAbsent() == true) {
-			logger.warn(
-				"bluetooth",
-				"[BOOM-ADV] 广播已长时间静默，判定设备离场而非扫描故障，不做硬恢复"
-			);
-			return false;
-		}
-		this.consecutiveBroadcastRestartCount = this.consecutiveBroadcastRestartCount + 1;
-		if (this.hardRecoveryPendingValidation == true) {
-			this.reportBroadcastUnavailableAfterHardRecovery(reason);
-		}
-		if (this.consecutiveBroadcastRestartCount < BROADCAST_HARD_RECOVERY_RESTART_THRESHOLD) {
-			logger.warn(
-				"bluetooth",
-				`[BOOM-ADV] 广播恢复尝试: count=${this.consecutiveBroadcastRestartCount}/${BROADCAST_HARD_RECOVERY_RESTART_THRESHOLD}, reason=${reason}`
-			);
-			return false;
-		}
-		this.consecutiveBroadcastRestartCount = 0;
-		this.hardRecoveryPendingValidation = true;
-		logger.warn(
-			"bluetooth",
-			`[BOOM-ADV] 连续未收到有效绑定广播，升级重建扫描栈: reason=${reason}`
-		);
-		return true;
-	}
-
-	private reportBroadcastUnavailableAfterHardRecovery(reason: string): void {
-		if (this.device.state.error.value != BROADCAST_RECOVERY_ERROR_TEXT) {
-			logger.warn(
-				"bluetooth",
-				`[BOOM-ADV] 重建扫描栈后仍未收到有效绑定广播: reason=${reason}`
-			);
-		}
-		this.device.state.setError(BROADCAST_RECOVERY_ERROR_TEXT);
-		this.device.touchState();
-	}
-
 	private markBroadcastRecoveryOk(): void {
-		if (
-			this.consecutiveBroadcastRestartCount > 0 ||
-			this.hardRecoveryPendingValidation == true
-		) {
-			logger.info("bluetooth", "[BOOM-ADV] 已重新收到有效绑定广播，清除广播恢复状态");
-		}
-		this.consecutiveBroadcastRestartCount = 0;
-		this.hardRecoveryPendingValidation = false;
-		if (this.device.state.error.value == BROADCAST_RECOVERY_ERROR_TEXT) {
-			this.device.state.clearError();
-			this.device.touchState();
-		}
+		this.health.markRecoveryOk();
 	}
 
 	private resetStaleBroadcastTracking(): void {
