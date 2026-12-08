@@ -7,27 +7,23 @@ import {
 	formatRealtimeMetric,
 	parseCustomAdvData,
 	toRealtimeBroadcast
-} from "../../bluetooth";
-import type { RealtimeBroadcast } from "../../bluetooth";
-import { realtime } from "../realtime";
-import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
-import type { Device } from "./index";
-import { BroadcastEventSync } from "./broadcast/event-sync";
-import { BroadcastTimeSync } from "./broadcast/time-sync";
-import { BroadcastHealth } from "./broadcast/health";
-import type { BroadcastDebugInfo, BroadcastPacketContext } from "./types/broadcast-types";
-import { logger } from "../../service/logger";
+} from "../../../bluetooth";
+import type { RealtimeBroadcast } from "../../../bluetooth";
+import { realtime } from "../../realtime";
+import { TARGET_DEVICE_NAME_PREFIX } from "../types/device-constants";
+import type { Device } from "../index";
+import { BroadcastEventSync } from "./event-sync";
+import { BroadcastTimeSync } from "./time-sync";
+import { BroadcastHealth } from "./health";
+import type { BroadcastDebugInfo, BroadcastPacketContext } from "../types/broadcast-types";
+import { logger } from "../../../service/logger";
 
 //#ifndef H5
-import type { DeviceInfo } from "../../bluetooth/kux";
+import type { DeviceInfo } from "../../../bluetooth/kux";
 //#endif
 
 /** 设备时间与手机差多少秒算「不可信」。探活那条路也用同一个门槛，所以导出。 */
 export const BROADCAST_TIME_DRIFT_SEC = 10;
-const BROADCAST_TIME_SYNC_DRIFT_SEC = 60;
-const BROADCAST_TIME_SYNC_CONFIRM_MS = 5 * 1000;
-const BROADCAST_TIME_SYNC_COOLDOWN_MS = 60 * 1000;
-const RECENT_GATT_TIME_SYNC_SUPPRESS_MS = 60 * 1000;
 const STALE_BROADCAST_REPEAT_THRESHOLD = 3;
 
 export class DeviceBroadcast {

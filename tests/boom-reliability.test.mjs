@@ -402,7 +402,7 @@ test("a stalled connection reason is logged at most once per connect interval", 
 });
 
 test("broadcast only stores frames and pokes the tick, with no minute concept left", async () => {
-	const broadcast = await readFile(".cool/store/device/broadcast.ts", "utf8");
+	const broadcast = await readFile(".cool/store/device/broadcast/index.ts", "utf8");
 	assert.equal(broadcast.includes("tick.poke("), true);
 	// 采集层不认识「整分钟」：旧的主触发在广播里叫 uploadCompletedMinuteIfCrossed。
 	assert.equal(broadcast.includes("uploadCompletedMinuteIfCrossed"), false);
@@ -715,7 +715,7 @@ test("broadcast persistence keeps raw values even when display validity is false
 });
 test("a new device second is accepted even when its scan callback arrives within one second", async (t) => {
 	const r = await createRuntime(t);
-	const { DeviceBroadcast } = await r.load(".cool/store/device/broadcast.ts");
+	const { DeviceBroadcast } = await r.load(".cool/store/device/broadcast/index.ts");
 	const device = {
 		boundDeviceId: "AA:BB",
 		currentDeviceId: "",
@@ -998,7 +998,7 @@ test("upload has one automatic entry point and no count/interval gate", async (t
 	assert.equal(manager.includes("uploadPpiIfPending"), false);
 
 	// 秒级广播只落库 + 喊一声心跳，不认识「分钟」「判定」「上传」任何一个概念。
-	const broadcast = await readFile(".cool/store/device/broadcast.ts", "utf8");
+	const broadcast = await readFile(".cool/store/device/broadcast/index.ts", "utf8");
 	const store = broadcast.slice(
 		broadcast.indexOf("private async storeBroadcastRecordByDevice"),
 		broadcast.indexOf("private getBroadcastTimestamp")
@@ -1468,7 +1468,7 @@ test("an idle app still archives its logs instead of holding them in memory", as
 });
 
 test("broadcast ingest writes one second row carrying activity, with no sleep staging table", async (t) => {
-	const source = await readFile(".cool/store/device/broadcast.ts", "utf8");
+	const source = await readFile(".cool/store/device/broadcast/index.ts", "utf8");
 	const start = source.indexOf("private async storeBroadcastRecordByDevice");
 	assert.ok(start > 0, "storeBroadcastRecordByDevice not found");
 	const body = source.slice(start, source.indexOf("\n\tprivate ", start + 10));
@@ -3003,7 +3003,7 @@ test("a backfilled event read runs without a broadcast to push it", async (t) =>
 
 test("a burst of cached broadcast frames does not trigger a time sync", async (t) => {
 	const r = await createRuntime(t);
-	const { DeviceBroadcast } = await r.load(".cool/store/device/broadcast.ts");
+	const { DeviceBroadcast } = await r.load(".cool/store/device/broadcast/index.ts");
 	const syncs = [];
 	const device = {
 		boundDeviceId: "AA:BB",
