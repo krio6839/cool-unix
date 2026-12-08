@@ -6,7 +6,6 @@
 
 import { t } from "../../locale";
 import { deferUi } from "../../utils";
-import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { ScanPurpose } from "./state";
 
 export type ConnectModeReason = "scheduler" | "unbind";
@@ -15,12 +14,6 @@ import { BOOM_GATT_SERVICE_UUID, bluetoothUploader } from "../../bluetooth";
 //#ifndef H5
 import {
 	openAdapter,
-	closeAdapter,
-	startDiscovery,
-	stopDiscovery,
-	onDeviceFound,
-	offDeviceFound,
-	recreateKuxBluetooth,
 	hasBackgroundLocationPermission,
 	connect,
 	disconnect,
@@ -610,7 +603,8 @@ export class DeviceConnection {
 		}
 		const displayName = found.name ?? found.localName ?? "";
 		this.device.scan.clearPairingPickerVisible();
-		this.device.scan.stopBluetoothSearch()
+		this.device.scan
+			.stopBluetoothSearch()
 			.catch((e) => {
 				logger.warn("bluetooth", "[SCAN] 用户选择连接时停止扫描失败:", e);
 			})
@@ -641,5 +635,4 @@ export class DeviceConnection {
 			this.device.touchState();
 		});
 	}
-
 }

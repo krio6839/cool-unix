@@ -360,6 +360,9 @@ export class VitalReader {
 		const pageEnd = page.startSec + page.n * 60;
 		const statements: string[] = [];
 		const values: string[] = [];
+		const ids: string[] = [];
+		const hrCases: string[] = [];
+		const ppiCases: string[] = [];
 		for (let i = 0; i < page.vitalData.length; i++) {
 			const timestamp = page.startSec + i;
 			const item = page.vitalData[i];
@@ -368,16 +371,24 @@ export class VitalReader {
 			if (timestamp >= nowSec) continue;
 			const activity = item.status & 0x07;
 			values.push(`('${timestamp}',${timestamp},${item.hr},0,${item.ppi},${activity},0)`);
-			// 旧版留下的占位记录（hr=255/ppi=65535）要按真实值修正并重新排队上传；
-			// 其余情况由下面的 INSERT OR IGNORE 补写。
+			ids.push(`'${timestamp}'`);
+			hrCases.push(`WHEN '${timestamp}' THEN ${item.hr}`);
+			ppiCases.push(`WHEN '${timestamp}' THEN ${item.ppi}`);
+			// 旧版留下的占位记录（hr=255/ppi=65535）要按真实值修正并重新排队上传。
 			if (item.hr != 255 || item.ppi != 65535)
 				statements.push(`UPDATE broadcast_data SET hr=${item.hr},ppi=${item.ppi},uploaded=0
    WHERE id='${timestamp}' AND hr=255 AND ppi=65535`);
 		}
-		if (values.length > 0)
+		if (values.length > 0) {
+			// 广播先落库时可能是未佩戴的 0 值；补录读到有效值要能覆盖它，否则这一秒永远是 0。
+			// Android SQLite 不支持 ON CONFLICT DO UPDATE，只能先批量 UPDATE 无效行，再 INSERT OR IGNORE 补新秒。
+			statements.push(
+				`UPDATE broadcast_data SET hr=CASE id ${hrCases.join(" ")} ELSE hr END, ppi=CASE id ${ppiCases.join(" ")} ELSE ppi END, uploaded=0 WHERE id IN (${ids.join(",")}) AND (hr=0 OR ppi=0)`
+			);
 			statements.push(
 				`INSERT OR IGNORE INTO broadcast_data (id,timestamp,hr,spo2,ppi,activity,uploaded) VALUES ${values.join(",")}`
 			);
+		}
 		if (statements.length > 0) {
 			if ((await bluetoothDatabase.transaction(statements)) == false)
 				throw new Error("历史页面落库失败");
