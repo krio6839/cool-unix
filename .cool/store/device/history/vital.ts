@@ -165,7 +165,10 @@ export class VitalReader {
 				timeoutMs: DEFAULT_TIMEOUT_MS,
 				pageDelayMs: DEFAULT_PAGE_DELAY_MS,
 				retainResponses: session.retainResponses,
-				shouldStop: () => this.shouldStopVitalRead(session),
+				shouldStop: () =>
+					session.stopRead == true ||
+					this.device.boundDeviceId != session.boundDeviceId ||
+					(session.externalStop != null && session.externalStop!()),
 				persistPage: (response) => this.persistVitalPage(session, response)
 			});
 			return this.finishVitalRead(session, result);
@@ -206,7 +209,14 @@ export class VitalReader {
 		// `B` 只向上推进：向更早方向读的整段都在 `B` 以下，一步都不能记账。
 		// 只读观测的窗口与 `B` 无关，同样一步都不记账——测试读数据不能改正式补录状态。
 		const account = readOnly == false && readOlder == false && startSec <= currentBaseline;
-		this.logReadMode(label, startSec, anchor, currentBaseline, readOnly, readOlder, account);
+		const window =
+			`window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, B=${formatHistorySec(currentBaseline)}`;
+		if (readOnly == true)
+			logger.info("bluetooth", `[BOOM-HISTORY] ${label}只读观测，不推进基准: ${window}`);
+		else if (readOlder == true)
+			logger.info("bluetooth", `[BOOM-HISTORY] ${label}向更早读取，本轮只落库不记账: ${window}`);
+		else if (account == false)
+			logger.warn("bluetooth", `[BOOM-HISTORY] ${label}起点晚于基准，本轮只落库不记账: ${window}`);
 		return {
 			label,
 			startSec,
@@ -235,35 +245,6 @@ export class VitalReader {
 		};
 	}
 
-	private logReadMode(
-		label: string,
-		startSec: number,
-		anchor: number,
-		baseline: number,
-		readOnly: boolean,
-		readOlder: boolean,
-		account: boolean
-	): void {
-		const window =
-			`window=${formatHistorySec(startSec)}~${formatHistorySec(anchor)}, B=${formatHistorySec(baseline)}`;
-		if (readOnly == true) {
-			logger.info("bluetooth", `[BOOM-HISTORY] ${label}只读观测，不推进基准: ${window}`);
-			return;
-		}
-		if (readOlder == true) {
-			logger.info("bluetooth", `[BOOM-HISTORY] ${label}向更早读取，本轮只落库不记账: ${window}`);
-			return;
-		}
-		if (account == false)
-			logger.warn("bluetooth", `[BOOM-HISTORY] ${label}起点晚于基准，本轮只落库不记账: ${window}`);
-	}
-
-	private shouldStopVitalRead(session: VitalReadSession): boolean {
-		if (session.stopRead == true) return true;
-		if (this.device.boundDeviceId != session.boundDeviceId) return true;
-		return session.externalStop != null && session.externalStop!();
-	}
-
 	/* ===== 单页处理 ===== */
 
 	/**
@@ -282,8 +263,25 @@ export class VitalReader {
 				session.stopRead = true;
 				return true;
 			}
-			if (this.detectPageStall(session, response) == true) return false;
-			this.assertPageStructure(response);
+			// 同一页重复或往回跳：按失败停本轮，别在停滞的页上反复续读。
+			if (session.lastStart > 0) {
+				const stalled = session.readOlder
+					? response.startSec >= session.lastStart
+					: response.startSec <= session.lastStart;
+				if (stalled == true) {
+					session.pageStalled = true;
+					session.failure = session.readOlder
+						? "历史页面未向更早时间推进"
+						: "历史页面未向更晚时间推进";
+					logger.warn(
+						"bluetooth",
+						`[BOOM-HISTORY] ${session.label}页面停滞: previous=${formatHistorySec(session.lastStart)}, current=${formatHistorySec(response.startSec)}`
+					);
+					return false;
+				}
+			}
+			if (response.n <= 0 || response.n > 2 || response.rmssdSdnn.length != response.n)
+				throw new Error("历史页面结构无效");
 			if (session.readOlder == false && response.startSec >= session.anchor) {
 				await this.confirmNoData(session, session.anchor, "设备跳到窗口之后，按无数据收尾");
 				session.stopRead = true;
@@ -303,32 +301,6 @@ export class VitalReader {
 			logger.error("bluetooth", `[BOOM-HISTORY] ${session.label}页面处理失败`, error);
 			return false;
 		}
-	}
-
-	/** 页面没有继续推进：同一页重复或往回跳，按失败停本轮。 */
-	private detectPageStall(
-		session: VitalReadSession,
-		response: VitalDataQueryResponse
-	): boolean {
-		if (session.lastStart <= 0) return false;
-		const stalled = session.readOlder
-			? response.startSec >= session.lastStart
-			: response.startSec <= session.lastStart;
-		if (stalled == false) return false;
-		session.pageStalled = true;
-		session.failure = session.readOlder
-			? "历史页面未向更早时间推进"
-			: "历史页面未向更晚时间推进";
-		logger.warn(
-			"bluetooth",
-			`[BOOM-HISTORY] ${session.label}页面停滞: previous=${formatHistorySec(session.lastStart)}, current=${formatHistorySec(response.startSec)}`
-		);
-		return true;
-	}
-
-	private assertPageStructure(response: VitalDataQueryResponse): void {
-		if (response.n <= 0 || response.n > 2 || response.rmssdSdnn.length != response.n)
-			throw new Error("历史页面结构无效");
 	}
 
 	/**
@@ -397,8 +369,18 @@ export class VitalReader {
 		result.skippedAccounting = session.account == false;
 		// 页面重复/回跳与无回复超时是不同状态，但由补录层复用同一页级失败策略。
 		if (session.pageStalled == true) result.status = "PAGE_STALLED";
-		if (result.status == "TIMEOUT" || result.status == "PAGE_STALLED")
-			this.fillFailedWindow(session, result);
+		// 失败的是「最近一次收到的页之后（或之前）那一页」；首包就失败则退化成窗口靠近起点的那一页。
+		if (result.status == "TIMEOUT" || result.status == "PAGE_STALLED") {
+			if (session.readOlder == true) {
+				const failedTo = session.lastStart > 0 ? session.lastStart : session.anchor;
+				result.failedFromSec = Math.max(session.startSec, failedTo - session.minutes * 60);
+				result.failedToSec = failedTo;
+			} else {
+				const failedFrom = session.lastStart > 0 ? session.lastStart : session.startSec;
+				result.failedFromSec = failedFrom;
+				result.failedToSec = Math.min(session.anchor, failedFrom + session.minutes * 60);
+			}
+		}
 		if (
 			result.status == "STOPPED" &&
 			result.message == "stopped by caller" &&
@@ -429,19 +411,6 @@ export class VitalReader {
 			);
 		}
 		return result;
-	}
-
-	/** 失败的是「最近一次收到的页之后（或之前）那一页」；首包就失败则退化成窗口靠近起点的那一页。 */
-	private fillFailedWindow(session: VitalReadSession, result: VitalAutoReadResult): void {
-		if (session.readOlder == true) {
-			const failedTo = session.lastStart > 0 ? session.lastStart : session.anchor;
-			result.failedFromSec = Math.max(session.startSec, failedTo - session.minutes * 60);
-			result.failedToSec = failedTo;
-			return;
-		}
-		const failedFrom = session.lastStart > 0 ? session.lastStart : session.startSec;
-		result.failedFromSec = failedFrom;
-		result.failedToSec = Math.min(session.anchor, failedFrom + session.minutes * 60);
 	}
 
 	/**
