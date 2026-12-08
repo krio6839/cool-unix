@@ -12,6 +12,7 @@ import type { RealtimeBroadcast } from "../../bluetooth";
 import { realtime } from "../realtime";
 import { TARGET_DEVICE_NAME_PREFIX } from "./types/device-constants";
 import type { Device } from "./index";
+import { BroadcastEventSync } from "./broadcast/event-sync";
 import type { BroadcastDebugInfo, BroadcastPacketContext } from "./types/broadcast-types";
 import { logger } from "../../service/logger";
 
@@ -25,7 +26,6 @@ const BROADCAST_TIME_SYNC_DRIFT_SEC = 60;
 const BROADCAST_TIME_SYNC_CONFIRM_MS = 5 * 1000;
 const BROADCAST_TIME_SYNC_COOLDOWN_MS = 60 * 1000;
 const RECENT_GATT_TIME_SYNC_SUPPRESS_MS = 60 * 1000;
-const EVENT_SYNC_DEBOUNCE_MS = 30 * 1000;
 const STALE_BROADCAST_REPEAT_THRESHOLD = 3;
 const BROADCAST_HARD_RECOVERY_RESTART_THRESHOLD = 3;
 const BROADCAST_RECOVERY_ERROR_TEXT =
@@ -61,11 +61,7 @@ export class DeviceBroadcast {
 	 * 把真正有用的日志冲掉。
 	 */
 	private lastTimeSyncSkipLogAt: number = 0;
-	private lastEventSeqByDevice = new Map<string, number>();
-	private pendingEventSyncTimer: number = 0;
-	private pendingEventSyncDeviceId: string = "";
-	private pendingEventSeq: number = 0;
-	private pendingPreviousEventSeq: number = 0;
+	private eventSync: BroadcastEventSync;
 	/**
 	 * 「第一帧看起来偏了」的时刻与当时的偏差。
 	 *
@@ -83,24 +79,11 @@ export class DeviceBroadcast {
 
 	constructor(device: Device) {
 		this.device = device;
-		this.hydrateLatestEventSeq();
+		this.eventSync = new BroadcastEventSync(device);
+		this.eventSync.hydrate();
 	}
 
-	/* ===== 初始化 / 外部入口 ===== */
-
-	private async hydrateLatestEventSeq(): Promise<void> {
-		try {
-			const record = await bluetoothDataManager.getLatestBroadcastSecond();
-			if (record == null || record.deviceId == "") return;
-			this.lastEventSeqByDevice.set(record.deviceId, record.eventSeq);
-			logger.info(
-				"bluetooth",
-				`[BOOM-EVENT] 已恢复最近事件序号: device=${record.deviceId}, eventSeq=${record.eventSeq}`
-			);
-		} catch (e) {
-			logger.warn("bluetooth", "[BOOM-EVENT] 恢复最近事件序号失败:", e);
-		}
-	}
+	/* ===== 外部入口 ===== */
 
 	/** 扫描状态只认 state.scanPurpose，不再维护本地副本。 */
 	private isBoundBroadcastScanning(): boolean {
@@ -304,7 +287,7 @@ export class DeviceBroadcast {
 		if (isBound == true) {
 			this.markBroadcastRecoveryOk();
 		}
-		this.markBroadcastEventNotice(ctx.deviceId, r);
+		this.eventSync.note(ctx.deviceId, r);
 		this.device.realtime.value = r;
 		this.storeBroadcastRecordByDevice(ctx, r);
 		this.publishDebugInfoByDevice(ctx, r);
@@ -524,61 +507,6 @@ export class DeviceBroadcast {
 	private clearTimeSyncDriftCandidate(): void {
 		this.timeSyncDriftSinceAt = 0;
 		this.timeSyncDriftSec = 0;
-	}
-
-	private markBroadcastEventNotice(deviceId: string, r: RealtimeBroadcast): void {
-		if (deviceId == "") return;
-		const hasPreviousSeq = this.lastEventSeqByDevice.has(deviceId);
-		let previousSeq = 0;
-		if (hasPreviousSeq == true) {
-			const value = this.lastEventSeqByDevice.get(deviceId);
-			if (value != null) previousSeq = value;
-		}
-		r.hasNewEvent = hasPreviousSeq == true && previousSeq != r.eventSeq;
-		this.lastEventSeqByDevice.set(deviceId, r.eventSeq);
-		if (r.hasNewEvent == true) {
-			logger.info(
-				"bluetooth",
-				`[BOOM-ADV] 事件序号变化: device=${deviceId}, eventSeq=${previousSeq}->${r.eventSeq}`
-			);
-			this.requestEventSync(deviceId, previousSeq, r.eventSeq);
-		}
-	}
-
-	private requestEventSync(deviceId: string, previousSeq: number, eventSeq: number): void {
-		logger.info(
-			"bluetooth",
-			`[BOOM-EVENT] 广播提示有新事件，等待静默后读取: device=${deviceId}, eventSeq=${previousSeq}->${eventSeq}`
-		);
-		this.pendingEventSyncDeviceId = deviceId;
-		this.pendingPreviousEventSeq = previousSeq;
-		this.pendingEventSeq = eventSeq;
-		if (this.pendingEventSyncTimer != 0) {
-			clearTimeout(this.pendingEventSyncTimer);
-			this.pendingEventSyncTimer = 0;
-		}
-		// 事件序号可能在佩戴/断开/读取事件后短时间连续跳变，静默合并后只连接一次。
-		// @ts-ignore setTimeout 在 UTS 不同平台返回类型不一,这里用 number 容器
-		this.pendingEventSyncTimer = setTimeout(() => {
-			this.pendingEventSyncTimer = 0;
-			this.flushPendingEventSync();
-		}, EVENT_SYNC_DEBOUNCE_MS);
-	}
-
-	private flushPendingEventSync(): void {
-		const deviceId = this.pendingEventSyncDeviceId;
-		const previousSeq = this.pendingPreviousEventSeq;
-		const eventSeq = this.pendingEventSeq;
-		this.pendingEventSyncDeviceId = "";
-		this.pendingPreviousEventSeq = 0;
-		this.pendingEventSeq = 0;
-		if (deviceId == "" || this.device.boundDeviceId == "") return;
-		if (deviceId != this.device.boundDeviceId) return;
-		logger.info(
-			"bluetooth",
-			`[BOOM-EVENT] 事件序号静默完成，入队读取: device=${deviceId}, eventSeq=${previousSeq}->${eventSeq}`
-		);
-		this.device.scheduler.enqueueReadEvent(deviceId, eventSeq);
 	}
 
 	/**
