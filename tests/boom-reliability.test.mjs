@@ -3220,3 +3220,52 @@ test("device phase lives in DeviceState and pages use derived checks", async () 
 	// 已绑定设备不显示「去配对」，也不进配对页
 	assert.equal(page.includes("deviceStore.state.isBound() == false"), true);
 });
+
+test("queue merges same key and keeps the latest params", async (t) => {
+	const r = await createRuntime(t);
+	const { GattQueue } = await r.load(".cool/store/device/gatt-scheduler.ts");
+	const queue = new GattQueue();
+	const first = queue.makeTask("readEvent", "normal", "readEvent:AA");
+	first.eventSeq = 1;
+	queue.enqueue(first);
+	const second = queue.makeTask("readEvent", "normal", "readEvent:AA");
+	second.eventSeq = 9;
+	queue.enqueue(second);
+	// 同 key 只留一个，参数用最新的（事件序号必须取最大那个）。
+	assert.equal(queue.size, 1);
+	const taken = queue.takeNext();
+	assert.equal(taken.eventSeq, 9);
+	assert.equal(queue.size, 0);
+});
+
+test("queue orders by priority, not by seq", async (t) => {
+	const r = await createRuntime(t);
+	const { GattQueue } = await r.load(".cool/store/device/gatt-scheduler.ts");
+	const queue = new GattQueue();
+	queue.enqueue(queue.makeTask("historyRepair", "tail", "historyRepair"));
+	queue.enqueue(queue.makeTask("readEvent", "normal", "readEvent:AA"));
+	queue.enqueue(queue.makeTask("manualCommand", "urgent", "manualCommand:3"));
+	assert.equal(queue.takeNext().kind, "manualCommand");
+	assert.equal(queue.takeNext().kind, "readEvent");
+	assert.equal(queue.takeNext().kind, "historyRepair");
+});
+
+test("deferred key is skipped until the next round", async (t) => {
+	const r = await createRuntime(t);
+	const { GattQueue } = await r.load(".cool/store/device/gatt-scheduler.ts");
+	const queue = new GattQueue();
+	queue.enqueue(queue.makeTask("timeSync", "urgent", "timeSync"));
+	queue.defer("timeSync");
+	assert.equal(queue.takeNext(), null);
+	queue.resetDeferred();
+	assert.equal(queue.takeNext().kind, "timeSync");
+});
+
+test("readEvent key carries deviceId so devices do not overwrite each other", async (t) => {
+	const r = await createRuntime(t);
+	const { GattQueue } = await r.load(".cool/store/device/gatt-scheduler.ts");
+	const queue = new GattQueue();
+	queue.enqueue(queue.makeTask("readEvent", "normal", "readEvent:AA"));
+	queue.enqueue(queue.makeTask("readEvent", "normal", "readEvent:BB"));
+	assert.equal(queue.size, 2);
+});
