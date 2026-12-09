@@ -2785,7 +2785,7 @@ test("scheduler keeps automatic work queued when the initial protocol probe fail
 
 	await scheduler.flush("timer");
 
-	assert.equal(scheduler.tasks.length, 1);
+	assert.equal(scheduler.queue.tasks.length, 1);
 	assert.equal(failures, 1);
 	assert.equal(healthy, 0);
 	assert.equal(restored, 1);
@@ -2849,7 +2849,7 @@ test("scheduler clears device failures only after a fully responsive flush", asy
 
 	await scheduler.flush("timer");
 
-	assert.equal(scheduler.tasks.length, 0);
+	assert.equal(scheduler.queue.tasks.length, 0);
 	assert.equal(healthy, 1);
 	assert.equal(synced, 1);
 });
@@ -2894,13 +2894,13 @@ test("event backfill enqueues a normal read and flushes itself", async (t) => {
 	};
 	assert.equal(scheduler.enqueueEventBackfill("AA:BB", "timer"), true);
 	assert.deepEqual(flushes, ["timer"]);
-	assert.equal(scheduler.tasks.length, 1);
-	assert.equal(scheduler.tasks[0].eventSeq, -1);
-	assert.equal(scheduler.tasks[0].priority, "normal");
+	assert.equal(scheduler.queue.tasks.length, 1);
+	assert.equal(scheduler.queue.tasks[0].eventSeq, -1);
+	assert.equal(scheduler.queue.tasks[0].priority, "normal");
 	// 第二次入队命中同一个 key，不新增任务，但仍要触发 flush。
 	assert.equal(scheduler.enqueueEventBackfill("AA:BB", "timer"), true);
 	assert.deepEqual(flushes, ["timer", "timer"]);
-	assert.equal(scheduler.tasks.length, 1);
+	assert.equal(scheduler.queue.tasks.length, 1);
 	// 没有绑定设备时不入队也不 flush。
 	assert.equal(scheduler.enqueueEventBackfill("", "timer"), false);
 	assert.equal(flushes.length, 2);
@@ -2998,7 +2998,7 @@ test("a backfilled event read runs without a broadcast to push it", async (t) =>
 	// 兜底任务不依赖 `eventSeq`（-1），执行完队列清空：广播那条路断了以后，它是事件读取
 	// 唯一的去路。
 	assert.equal(reads, 1);
-	assert.equal(scheduler.tasks.length, 0);
+	assert.equal(scheduler.queue.tasks.length, 0);
 });
 
 test("a burst of cached broadcast frames does not trigger a time sync", async (t) => {

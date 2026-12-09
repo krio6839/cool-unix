@@ -43,25 +43,144 @@ export type GattQueueTask = {
 	historyReason: SyncReason;
 };
 
+/** 任务排序分：优先级主序，kind 次序；数字小的先执行。 */
+function taskScore(task: GattQueueTask): number {
+	let priorityScore = 100;
+	if (task.priority == "urgent") priorityScore = 0;
+	if (task.priority == "tail") priorityScore = 200;
+	let kindScore = 50;
+	if (task.kind == "timeSync") kindScore = 10;
+	if (task.kind == "manualCommand") kindScore = 40;
+	if (task.kind == "readEvent") kindScore = 60;
+	if (task.kind == "historyRepair") kindScore = 90;
+	return priorityScore + kindScore;
+}
+
+/**
+ * GATT 任务队列：只做数据结构，不碰连接、不碰协议。
+ *
+ * 同 key 合并（保留原排队位置，参数用新的）；`defer` 的 key 本轮不再取，
+ * 避免任务回队后在同一轮里反复命中。
+ */
+export class GattQueue {
+	private tasks: GattQueueTask[] = [];
+	private seq: number = 0;
+	private deferred: Map<string, boolean> = new Map();
+
+	makeTask(kind: GattQueueTaskKind, priority: GattQueuePriority, key: string): GattQueueTask {
+		this.seq = this.seq + 1;
+		return {
+			seq: this.seq,
+			key,
+			kind,
+			priority,
+			deviceId: "",
+			manualName: "",
+			manualRunner: null,
+			manualResolve: null,
+			eventSeq: 0,
+			diffSec: 0,
+			broadcastUtc: 0,
+			historyReason: "timer"
+		} as GattQueueTask;
+	}
+
+	enqueue(task: GattQueueTask): void {
+		const index = this.findIndexByKey(task.key);
+		if (index >= 0) {
+			// 同 key 合并：排队位置不变，参数用最新的（事件序号、补录原因都要取最新）。
+			task.seq = this.tasks[index].seq;
+			this.tasks[index] = task;
+			logger.info(
+				"bluetooth",
+				`[BOOM-SCHED] 任务合并: seq=${task.seq}, key=${task.key}, kind=${task.kind}, priority=${task.priority}, size=${this.tasks.length}`
+			);
+			return;
+		}
+		this.tasks.push(task);
+		logger.info(
+			"bluetooth",
+			`[BOOM-SCHED] 任务入队: seq=${task.seq}, key=${task.key}, kind=${task.kind}, priority=${task.priority}, size=${this.tasks.length}`
+		);
+	}
+
+	private findIndexByKey(key: string): number {
+		for (let i = 0; i < this.tasks.length; i++) {
+			if (this.tasks[i].key == key) return i;
+		}
+		return -1;
+	}
+
+	/** 取走全部任务（`failManualTasks` 用：筛掉手动命令后再把其余放回）。 */
+	takeAll(): GattQueueTask[] {
+		const all = this.tasks;
+		this.tasks = [];
+		return all;
+	}
+
+	takeNext(): GattQueueTask | null {
+		let index = -1;
+		let best = 0;
+		for (let i = 0; i < this.tasks.length; i++) {
+			if (this.deferred.get(this.tasks[i].key) == true) continue;
+			const score = taskScore(this.tasks[i]);
+			if (index < 0 || score < best) {
+				index = i;
+				best = score;
+			}
+		}
+		if (index < 0) return null;
+		const task = this.tasks[index];
+		this.tasks.splice(index, 1);
+		return task;
+	}
+
+	/** 回队：本轮已跑过，`defer` 会把它挡到下一轮。 */
+	requeue(task: GattQueueTask): void {
+		this.tasks.push(task);
+	}
+
+	/** 标记这个 key 本轮不再取。 */
+	defer(key: string): void {
+		this.deferred.set(key, true);
+	}
+
+	resetDeferred(): void {
+		this.deferred.clear();
+	}
+
+	clear(): void {
+		this.tasks = [];
+		this.deferred.clear();
+	}
+
+	hasKind(kind: GattQueueTaskKind): boolean {
+		for (let i = 0; i < this.tasks.length; i++) {
+			if (this.tasks[i].kind == kind) return true;
+		}
+		return false;
+	}
+
+	get size(): number {
+		return this.tasks.length;
+	}
+
+	get isEmpty(): boolean {
+		return this.tasks.length == 0;
+	}
+}
+
 /**
  * 自动 GATT 任务调度器。
  *
- * 广播模式下只负责发现“需要连接才能完成”的工作；真正连接、串行执行、
- * 断开并恢复广播都集中在这里，避免多个模块各自连接/断开导致通道互相抢占。
+ * 队列只存任务（`GattQueue`）；这里决定「什么时候连接、连上跑什么、跑完断不断」。
+ * 连接/断开的实现在 `DeviceConnection`，探活在 `DeviceProtocolProbe`，调度器只调用。
  */
 export class DeviceGattScheduler {
 	private device: Device;
-	private tasks: GattQueueTask[] = [];
-	private taskSeq: number = 0;
+	private queue: GattQueue = new GattQueue();
 	private flushing: boolean = false;
-	private pendingFlushReason: GattFlushReason | "" = "";
-	private pauseCurrentFlush: boolean = false;
 	private runningTask: GattQueueTask | null = null;
-	/**
-	 * 本轮 flush 已执行过、又回队的任务 key。
-	 * 同一轮内不再重复取用，否则回队任务会立刻再次命中预算检查，空转到整轮超时。
-	 */
-	private flushDeferredKeys = new Map<string, boolean>();
 	/**
 	 * 中止代号。`abortAll()` 自增，在途 flush 靠它发现自己已经作废。
 	 *
@@ -81,15 +200,12 @@ export class DeviceGattScheduler {
 	 * 断掉（或即将断掉）的链路上继续写特征值，换回 10006/10004/10008 三连错误。
 	 */
 	abortAll(reason: string): void {
-		const dropped = this.tasks.length;
+		const dropped = this.queue.size;
 		this.abortGeneration++;
-		// 顺序不能反：`failManualTasks()` 靠遍历 `tasks` 找 manual 任务，清空后它就没事可做了，
+		// 顺序不能反：`failManualTasks()` 靠遍历队列找 manual 任务，清空后它就没事可做了，
 		// 手动命令的调用方会永远挂在 await 上。
 		this.failManualTasks();
-		this.tasks = [];
-		this.flushDeferredKeys.clear();
-		this.pauseCurrentFlush = true;
-		this.pendingFlushReason = "";
+		this.queue.clear();
 		// 已出队、正在跑的任务由 flush 的代号检查收尾，这里只负责队列里的。
 		logger.info(
 			"bluetooth",
@@ -122,23 +238,23 @@ export class DeviceGattScheduler {
 	}
 
 	enqueueTimeSync(diffSec: number, broadcastUtc: number): void {
-		const task = this.makeTask("timeSync", "urgent");
+		const task = this.queue.makeTask("timeSync", "urgent", "timeSync");
 		task.diffSec = diffSec;
 		task.broadcastUtc = broadcastUtc;
-		this.upsertTask(task);
+		this.queue.enqueue(task);
 		this.requestFlush("urgent");
 	}
 
 	enqueueReadEvent(deviceId: string, eventSeq: number): void {
-		const task = this.makeTask("readEvent", "urgent");
+		// key 带 deviceId：换设备后旧读取任务不能被新任务直接覆盖。
+		const task = this.queue.makeTask("readEvent", "urgent", `readEvent:${deviceId}`);
 		task.deviceId = deviceId;
 		task.eventSeq = eventSeq;
-		task.key = "readEvent";
 		if (this.isTaskRunning("readEvent") == true) {
 			logger.info("bluetooth", "[BOOM-SCHED] 事件读取正在执行，跳过重复事件任务");
 			return;
 		}
-		this.upsertTask(task);
+		this.queue.enqueue(task);
 		this.requestFlush("urgent");
 	}
 
@@ -147,106 +263,48 @@ export class DeviceGattScheduler {
 		// 兜底没有广播帧来推它，所以入队必须自己触发一次 flush，否则要等到下一次
 		// `eventSeq` 变化才会被执行。因通道忙回队的事件任务同样要触发——回队后没人管
 		// 正是它最大的风险，不能只靠下一次广播。
-		if (this.hasQueuedTaskKind("readEvent") == true) {
+		if (this.queue.hasKind("readEvent") == true) {
 			this.requestFlush("timer");
 			return true;
 		}
 		if (this.isTaskRunning("readEvent") == true) return false;
-		const task = this.makeTask("readEvent", "normal");
+		const task = this.queue.makeTask("readEvent", "normal", `readEvent:${deviceId}`);
 		task.deviceId = deviceId;
 		task.eventSeq = -1;
 		task.historyReason = reason;
-		task.key = "readEvent";
-		this.upsertTask(task);
+		this.queue.enqueue(task);
 		this.requestFlush("timer");
 		return true;
 	}
 
 	enqueueHistoryRepair(reason: SyncReason): void {
-		const task = this.makeTask("historyRepair", "tail");
-		task.historyReason = reason;
-		task.key = "historyRepair";
 		if (this.isTaskRunning("historyRepair") == true) {
 			logger.info("bluetooth", "[BOOM-SCHED] 历史补缺正在执行，跳过重复补缺任务");
 			return;
 		}
-		this.upsertTask(task);
-		if (reason == "manual") {
-			this.requestFlush("manual");
-		}
+		const task = this.queue.makeTask("historyRepair", "tail", "historyRepair");
+		task.historyReason = reason;
+		this.queue.enqueue(task);
+		if (reason == "manual") this.requestFlush("manual");
 	}
 
 	runManualGattTask(name: string, runner: () => Promise<boolean>): Promise<boolean> {
 		return new Promise<boolean>((resolve) => {
 			// 测试页/表单类命令统一走 manualCommand，避免为每个 0x31/0x35 等命令扩散队列类型。
-			const task = this.makeTask("manualCommand", "urgent");
+			const task = this.queue.makeTask("manualCommand", "urgent", "manualCommand");
 			task.manualName = name;
 			task.manualRunner = runner;
 			task.manualResolve = resolve;
 			task.key = `manualCommand:${task.seq}`;
-			this.upsertTask(task);
+			this.queue.enqueue(task);
 			this.requestFlush("manual");
 		});
 	}
 
 	requestFlush(reason: GattFlushReason): void {
-		if (this.flushing == true) {
-			this.pendingFlushReason = this.getStrongerFlushReason(this.pendingFlushReason, reason);
-			return;
-		}
+		// 在途 flush 的 while 循环会捡到新入队的任务，不需要再排一轮。
+		if (this.flushing == true) return;
 		this.flush(reason);
-	}
-
-	private makeTask(kind: GattQueueTaskKind, priority: GattQueuePriority): GattQueueTask {
-		this.taskSeq = this.taskSeq + 1;
-		return {
-			seq: this.taskSeq,
-			key: kind,
-			kind,
-			priority,
-			deviceId: "",
-			manualName: "",
-			manualRunner: null,
-			manualResolve: null,
-			eventSeq: 0,
-			diffSec: 0,
-			broadcastUtc: 0,
-			historyReason: "timer"
-		} as GattQueueTask;
-	}
-
-	private upsertTask(task: GattQueueTask): void {
-		const index = this.findTaskIndexByKey(task.key);
-		if (index >= 0) {
-			const old = this.tasks[index];
-			task.seq = old.seq;
-			this.tasks[index] = task;
-			logger.info(
-				"bluetooth",
-				`[BOOM-SCHED] 任务合并: seq=${task.seq}, key=${task.key}, kind=${task.kind}, priority=${task.priority}, size=${this.tasks.length}`
-			);
-			return;
-		}
-		this.tasks.push(task);
-		logger.info(
-			"bluetooth",
-			`[BOOM-SCHED] 任务入队: seq=${task.seq}, key=${task.key}, kind=${task.kind}, priority=${task.priority}, size=${this.tasks.length}`
-		);
-	}
-
-	private findTaskIndexByKey(key: string): number {
-		for (let i = 0; i < this.tasks.length; i++) {
-			if (this.tasks[i].key == key) return i;
-		}
-		return -1;
-	}
-
-	/** 只检查排队中的任务，不包含正在执行的那个。 */
-	private hasQueuedTaskKind(kind: GattQueueTaskKind): boolean {
-		for (let i = 0; i < this.tasks.length; i++) {
-			if (this.tasks[i].kind == kind) return true;
-		}
-		return false;
 	}
 
 	private isTaskRunning(kind: GattQueueTaskKind): boolean {
@@ -256,12 +314,9 @@ export class DeviceGattScheduler {
 
 	private async flush(reason: GattFlushReason): Promise<void> {
 		if (this.flushing == true) return;
-		if (this.tasks.length == 0) return;
+		if (this.queue.isEmpty == true) return;
 		this.flushing = true;
-		this.pendingFlushReason = "";
-		this.pauseCurrentFlush = false;
-		this.flushDeferredKeys.clear();
-		let shouldContinueFlush = false;
+		this.queue.resetDeferred();
 		let connected = false;
 		let protocolHealthy = false;
 		const generation = this.abortGeneration;
@@ -270,7 +325,7 @@ export class DeviceGattScheduler {
 			// 一轮 flush 只占用一次 GATT：停广播、连接、按优先级执行、最后恢复广播。
 			logger.info(
 				"bluetooth",
-				`[BOOM-SCHED] 开始执行队列: reason=${reason}, tasks=${this.tasks.length}`
+				`[BOOM-SCHED] 开始执行队列: reason=${reason}, tasks=${this.queue.size}`
 			);
 			if (this.device.isGattTaskBusy() == true) {
 				logger.info(
@@ -318,8 +373,9 @@ export class DeviceGattScheduler {
 			this.requestTimeSyncFromProbe(initialProbe);
 			// 一次补录就是把 `[B, stableCeiling)` 读完，不设时长上限。连接期间掐掉广播留下的
 			// 缺秒就是普通缺秒，断开时不需要为它做任何事，由下一次连接顺带补掉。
-			while (this.tasks.length > 0 && this.isFlushAborted(generation) == false) {
-				const task = this.takeNextTask();
+			// 队列没空就一直跑：任务在执行期间入队，下一圈自然捡到，不需要断连重来。
+			while (this.queue.isEmpty == false && this.isFlushAborted(generation) == false) {
+				const task = this.queue.takeNext();
 				if (task == null) break;
 				const outcome = await this.runTask(task);
 				if (outcome == "STOP_DEVICE_UNRESPONSIVE") {
@@ -332,13 +388,8 @@ export class DeviceGattScheduler {
 					logger.info("bluetooth", "[BOOM-SCHED] 本轮队列已中止，停止执行后续任务");
 					break;
 				}
-				if (this.pauseCurrentFlush == true) {
-					logger.info("bluetooth", "[BOOM-SCHED] GATT 通道忙，暂停本轮执行");
-					break;
-				}
 			}
 			if (protocolHealthy == true) this.device.health.recordHealthyConnection();
-			shouldContinueFlush = this.tasks.length > 0 && this.pendingFlushReason != "";
 		} catch (e) {
 			logger.warn("bluetooth", "[BOOM-SCHED] 队列执行异常:", e);
 		} finally {
@@ -359,51 +410,10 @@ export class DeviceGattScheduler {
 				}
 			}
 			this.flushing = false;
-			if (shouldContinueFlush == true && this.tasks.length > 0) {
-				let nextReason: GattFlushReason = "timer";
-				if (this.pendingFlushReason != "") {
-					nextReason = this.pendingFlushReason as GattFlushReason;
-				}
-				this.requestFlush(nextReason);
-			} else if (this.tasks.length > 0 && this.pendingFlushReason != "") {
-				// 中止之后又入队的新任务（例如重绑后的校时）：本轮已作废，但 pending 不能吞掉，
-				// 否则新任务要等到下一次有广播/心跳来推它才会执行。
-				this.requestFlush(this.pendingFlushReason as GattFlushReason);
-			}
+			// 中止后队列里还有新任务（例如重绑后的校时）：本轮已作废，重新排一轮，
+			// 否则要等到下一次广播/心跳来推它才会执行。
+			if (aborted == true && this.queue.isEmpty == false) this.requestFlush("timer");
 		}
-	}
-
-	private takeNextTask(): GattQueueTask | null {
-		if (this.tasks.length == 0) return null;
-		let index = -1;
-		let score = 0;
-		for (let i = 0; i < this.tasks.length; i++) {
-			// 本轮已经跑过又回队的任务留到下一轮，避免同一轮内反复命中预算检查。
-			if (this.flushDeferredKeys.get(this.tasks[i].key) == true) continue;
-			const itemScore = this.getTaskSortScore(this.tasks[i]);
-			if (index < 0 || itemScore < score) {
-				index = i;
-				score = itemScore;
-			}
-		}
-		if (index < 0) return null;
-		const task = this.tasks[index];
-		this.tasks.splice(index, 1);
-		return task;
-	}
-
-	private getTaskSortScore(task: GattQueueTask): number {
-		// 控制类任务优先，历史补缺永远排在最后，避免长历史读取挡住校时/事件。
-		let priorityScore = 100;
-		if (task.priority == "urgent") priorityScore = 0;
-		if (task.priority == "normal") priorityScore = 100;
-		if (task.priority == "tail") priorityScore = 200;
-		let kindScore = 50;
-		if (task.kind == "timeSync") kindScore = 10;
-		if (task.kind == "manualCommand") kindScore = 40;
-		if (task.kind == "readEvent") kindScore = 60;
-		if (task.kind == "historyRepair") kindScore = 90;
-		return priorityScore + kindScore;
 	}
 
 	private shouldRestoreBroadcast(): boolean {
@@ -446,7 +456,6 @@ export class DeviceGattScheduler {
 	private async runTimeSync(task: GattQueueTask): Promise<void> {
 		if (this.device.beginGattTask("timeSync") == false) {
 			this.requeueTask(task);
-			this.pauseCurrentFlush = true;
 			return;
 		}
 		let ok = false;
@@ -506,7 +515,6 @@ export class DeviceGattScheduler {
 		});
 		if (result.status == "STOPPED" && result.message == "gatt busy") {
 			this.requeueTask(task);
-			this.pauseCurrentFlush = true;
 			return;
 		}
 		logger.info(
@@ -539,8 +547,8 @@ export class DeviceGattScheduler {
 	}
 
 	private requeueTask(task: GattQueueTask): void {
-		this.upsertTask(task);
-		this.flushDeferredKeys.set(task.key, true);
+		this.queue.requeue(task);
+		this.queue.defer(task.key);
 		logger.info("bluetooth", `[BOOM-SCHED] 任务回队: seq=${task.seq}, key=${task.key}`);
 	}
 
@@ -565,8 +573,9 @@ export class DeviceGattScheduler {
 
 	private failManualTasks(): void {
 		const kept: GattQueueTask[] = [];
-		for (let i = 0; i < this.tasks.length; i++) {
-			const task = this.tasks[i];
+		const all = this.queue.takeAll();
+		for (let i = 0; i < all.length; i++) {
+			const task = all[i];
 			if (task.kind == "manualCommand") {
 				const resolve = task.manualResolve;
 				if (resolve != null) resolve(false);
@@ -574,7 +583,7 @@ export class DeviceGattScheduler {
 				kept.push(task);
 			}
 		}
-		this.tasks = kept;
+		for (let i = 0; i < kept.length; i++) this.queue.requeue(kept[i]);
 	}
 
 	/**
@@ -613,14 +622,4 @@ export class DeviceGattScheduler {
 		return false;
 	}
 
-	private getStrongerFlushReason(
-		current: GattFlushReason | "",
-		next: GattFlushReason
-	): GattFlushReason {
-		if (current == "") return next;
-		if (current == "manual" || next == "manual") return "manual";
-		if (current == "urgent" || next == "urgent") return "urgent";
-		if (current == "startup" || next == "startup") return "startup";
-		return "timer";
-	}
 }
