@@ -721,7 +721,7 @@ test("a new device second is accepted even when its scan callback arrives within
 		currentDeviceId: "",
 		realtime: { value: null },
 		broadcastDebug: { value: null },
-		state: { error: { value: "" } },
+		state: { error: { value: "" }, scanPurpose: { value: "none" } },
 		tick: { poke() {} },
 		scheduler: { enqueueReadEvent() {}, enqueueTimeSync() {}, enqueueEventBackfill: () => false },
 		connection: { restartBoundBroadcastScan() {} },

@@ -28,12 +28,17 @@ const STALE_BROADCAST_REPEAT_THRESHOLD = 3;
 
 export class DeviceBroadcast {
 	private device: Device;
+	private eventSync: BroadcastEventSync;
+	private timeSync: BroadcastTimeSync;
+	private health: BroadcastHealth;
+
+	/* ===== 广播帧状态 ===== */
 	private broadcastSeq: number = 0;
 	private lastAcceptedBoundBroadcastUtc: number = 0;
 	/**
 	 * 最近一次真正落库的设备秒。
 	 *
-	 * `shouldSkipBoundBroadcastDuplicate()` 只按 utc 去掉「绑定设备的扫描广播」的重复帧；
+	 * `acceptBoundBroadcastUtc()` 只按 utc 去掉「绑定设备的扫描广播」的重复帧；
 	 * GATT 连接期间的 0x50（`source=gatt`）和未绑定设备的帧都走不到那层，10Hz 逐帧落库。
 	 * 落库表 `broadcast_data` 是秒粒度（主键就是秒），这里按秒兜一次，同秒其余帧只更新内存展示。
 	 */
@@ -41,25 +46,22 @@ export class DeviceBroadcast {
 	/**
 	 * 最近一次收到绑定广播的时刻。
 	 *
-	 * **刻意不随扫描窗口重置**（`resetBoundScanWindow()` 不清它）：它要回答的是
+	 * **刻意不随扫描窗口重置**（`resetScanState()` 不清它）：它要回答的是
 	 * 「设备还在不在场」，而扫描重启恰恰多发生在设备消失的时候，如果跟着清零就永远
 	 * 得不到「静默过久」这个结论。心跳用它决定要不要发起一次补录连接——设备不在场
 	 * 时连接只会白等一次超时。
 	 */
 	private lastBroadcastSeenAt: number = 0;
-	private lastBoundScanDebugAt: number = 0;
-	private eventSync: BroadcastEventSync;
-	private timeSync: BroadcastTimeSync;
-	private health: BroadcastHealth;
-	/**
-	 * 「第一帧看起来偏了」的时刻与当时的偏差。
-	 *
-	 * 见 `isTimeSyncDriftConfirmed()`：单帧偏差不算数，要等到后面的帧仍然偏、且已经
-	 * 持续 `BROADCAST_TIME_SYNC_CONFIRM_MS` 才认。0 表示当前没有待确认的偏差。
-	 */
+
+	/* ===== 陈旧缓存帧检测 ===== */
+	/** 上一帧的 UTC 和 V 部分，用来识别「扫描缓存里倒出来的同一帧」。 */
 	private lastBroadcastUtc: number = 0;
 	private lastBroadcastVHex: string = "";
+	/** 连续收到同一陈旧帧的次数，达到 `STALE_BROADCAST_REPEAT_THRESHOLD` 才重启扫描。 */
 	private staleBroadcastRepeatCount: number = 0;
+
+	/* ===== 扫描恢复 ===== */
+	private lastBoundScanDebugAt: number = 0;
 	private broadcastScanRestartBusy: boolean = false;
 
 	constructor(device: Device) {
@@ -78,15 +80,11 @@ export class DeviceBroadcast {
 	}
 
 	onScanStarted(boundBroadcast: boolean): void {
-		if (boundBroadcast == true) {
-			this.resetBoundScanWindow();
-			this.resetStaleBroadcastTracking();
-		}
+		if (boundBroadcast == true) this.resetScanState();
 	}
 
 	markScanStopped(): void {
-		this.resetBoundScanWindow();
-		this.resetStaleBroadcastTracking();
+		this.resetScanState();
 	}
 
 	handleFoundDevice(d: DeviceInfo): void {
@@ -166,6 +164,12 @@ export class DeviceBroadcast {
 
 	/* ===== 绑定广播扫描监控 ===== */
 
+	/** 扫描开始/停止时清掉上一轮扫描留下的帧基准和调试节流。 */
+	private resetScanState(): void {
+		this.resetBoundScanWindow();
+		this.resetStaleBroadcastTracking();
+	}
+
 	private resetBoundScanWindow(): void {
 		this.lastAcceptedBoundBroadcastUtc = 0;
 		this.lastBoundScanDebugAt = 0;
@@ -195,9 +199,11 @@ export class DeviceBroadcast {
 	/* ===== 广播解析主流程 ===== */
 
 	private tryParseBroadcast(d: DeviceInfo): void {
+		// 只有绑定扫描时这些诊断日志才有意义，开头算一次，三处复用。
+		const logging = this.isBoundBroadcastScanning();
 		const ad = d.advertisData ?? null;
 		if (ad == null || ad.length <= 0) {
-			if (this.isBoundBroadcastScanning() == true) {
+			if (logging == true) {
 				logger.info(
 					"bluetooth",
 					`[BOOM-ADV] 绑定设备广播无 manufacturerData: ${d.deviceId}`
@@ -208,7 +214,7 @@ export class DeviceBroadcast {
 		const hex = ad.map((b) => encodeU8(b)).join("");
 		const vHex = extractCustomAdvVHex(hex);
 		if (vHex == null) {
-			if (this.isBoundBroadcastScanning() == true) {
+			if (logging == true) {
 				logger.info(
 					"bluetooth",
 					`[BOOM-ADV] 绑定设备 manufacturerData 长度不匹配: ${d.deviceId}, raw=${hex}`
@@ -226,7 +232,7 @@ export class DeviceBroadcast {
 			if (this.handleInvalidBroadcastTime(ctx, r) == true) return;
 			if (this.acceptBoundBroadcastUtc(ctx, r, isBound) == true) return;
 			this.acceptBroadcastRecord(ctx, r, isBound);
-		} else if (this.isBoundBroadcastScanning() == true) {
+		} else if (logging == true) {
 			logger.info(
 				"bluetooth",
 				`[BOOM-ADV] 绑定设备广播解析失败: ${d.deviceId}, raw=${hex}, v=${vHex}`
