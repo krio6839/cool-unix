@@ -43,6 +43,13 @@ export type GattQueueTask = {
 	historyReason: SyncReason;
 };
 
+type GattSessionState = {
+	/** 连接是否已经建立：true 时收尾必须关连接。 */
+	connected: boolean;
+	/** 探活是否通过：false 时本轮不跑任务，任务保留。 */
+	ready: boolean;
+};
+
 /** 任务排序分：优先级主序，kind 次序；数字小的先执行。 */
 function taskScore(task: GattQueueTask): number {
 	let priorityScore = 100;
@@ -317,102 +324,105 @@ export class DeviceGattScheduler {
 		if (this.queue.isEmpty == true) return;
 		this.flushing = true;
 		this.queue.resetDeferred();
-		let connected = false;
-		let protocolHealthy = false;
 		const generation = this.abortGeneration;
-		let aborted = false;
+		let connected = false;
 		try {
 			// 一轮 flush 只占用一次 GATT：停广播、连接、按优先级执行、最后恢复广播。
 			logger.info(
 				"bluetooth",
 				`[BOOM-SCHED] 开始执行队列: reason=${reason}, tasks=${this.queue.size}`
 			);
-			if (this.device.isGattTaskBusy() == true) {
-				logger.info(
-					"bluetooth",
-					`[BOOM-SCHED] GATT 通道忙(${this.device.getGattTaskName()})，任务保留到下轮`
-				);
-				this.failManualTasks();
-				return;
-			}
-			connected = await this.device.connection.switchToConnectMode("scheduler");
-			if (connected == false) {
-				logger.warn("bluetooth", "[BOOM-SCHED] 连接失败，任务保留到下轮");
-				this.failManualTasks();
-				return;
-			}
-			if (this.isFlushAborted(generation) == true) {
-				aborted = true;
-				logger.info("bluetooth", "[BOOM-SCHED] 本轮队列已中止，跳过探活");
-				return;
-			}
-			await sleepTimeout(EVENT_SYNC_AFTER_CONNECT_DELAY_MS);
-			if (this.isFlushAborted(generation) == true) {
-				aborted = true;
-				logger.info("bluetooth", "[BOOM-SCHED] 本轮队列已中止，放弃探活");
-				return;
-			}
-			const initialProbe = await this.device.protocolProbe.check();
-			if (this.isFlushAborted(generation) == true) {
-				aborted = true;
-				logger.info("bluetooth", "[BOOM-SCHED] 本轮队列已中止，跳过执行");
-				return;
-			}
-			if (initialProbe.status != "OK") {
-				this.device.health.recordUnresponsive();
-				this.failManualTasks();
-				logger.warn(
-					"bluetooth",
-					`[BOOM-SCHED] 设备协议探活失败，本轮任务保留: status=${initialProbe.status}`
-				);
-				return;
-			}
-			protocolHealthy = true;
-			// 探活已经读回了设备时间：偏了就在本轮顺手校掉。连接态扫描是停的，收不到广播，
-			// 设备 RTC 真偏了只能靠这里发现——绑定后的新设备往往就是这种情况。
-			this.requestTimeSyncFromProbe(initialProbe);
-			// 一次补录就是把 `[B, stableCeiling)` 读完，不设时长上限。连接期间掐掉广播留下的
-			// 缺秒就是普通缺秒，断开时不需要为它做任何事，由下一次连接顺带补掉。
-			// 队列没空就一直跑：任务在执行期间入队，下一圈自然捡到，不需要断连重来。
-			while (this.queue.isEmpty == false && this.isFlushAborted(generation) == false) {
-				const task = this.queue.takeNext();
-				if (task == null) break;
-				const outcome = await this.runTask(task);
-				if (outcome == "STOP_DEVICE_UNRESPONSIVE") {
-					protocolHealthy = false;
-					this.device.health.recordUnresponsive();
-					break;
-				}
-				if (this.isFlushAborted(generation) == true) {
-					aborted = true;
-					logger.info("bluetooth", "[BOOM-SCHED] 本轮队列已中止，停止执行后续任务");
-					break;
-				}
-			}
-			if (protocolHealthy == true) this.device.health.recordHealthyConnection();
+			const session = await this.openGattSession(generation);
+			connected = session.connected;
+			if (session.ready == false) return;
+			await this.runTaskLoop(generation);
 		} catch (e) {
 			logger.warn("bluetooth", "[BOOM-SCHED] 队列执行异常:", e);
 		} finally {
+			const wasAborted = this.isFlushAborted(generation);
 			// 中止后连接归删除流程处理（它自己会断），这里再切广播会把扫描拉起来。
-			if (connected == true && aborted == false) {
-				if (this.shouldRestoreBroadcast() == true) {
-					try {
-						await this.device.connection.switchToBroadcastMode();
-					} catch (e) {
-						logger.warn("bluetooth", "[BOOM-SCHED] 恢复广播失败:", e);
-					}
-				} else {
-					try {
-						await this.device.connection.disconnectDevice();
-					} catch (e) {
-						logger.warn("bluetooth", "[BOOM-SCHED] 断开 GATT 失败:", e);
-					}
-				}
-			}
+			if (connected == true && wasAborted == false) await this.closeGattSession();
 			this.flushing = false;
 			// 中止后队列里还有新任务（例如重绑后的校时）：本轮已作废，重新排一轮，
 			// 否则要等到下一次广播/心跳来推它才会执行。
-			if (aborted == true && this.queue.isEmpty == false) this.requestFlush("timer");
+			if (wasAborted == true && this.queue.isEmpty == false) this.requestFlush("timer");
+		}
+	}
+
+	/**
+	 * 连接 + 探活 + 顺手校时。
+	 *
+	 * `connected` 告诉调用方要不要在收尾时关连接；`ready` 决定本轮跑不跑任务。
+	 * 探活失败时连接已经建立，必须让 `flush` 的 finally 去关，否则通道一直占着。
+	 */
+	private async openGattSession(generation: number): Promise<GattSessionState> {
+		if (this.device.isGattTaskBusy() == true) {
+			logger.info(
+				"bluetooth",
+				`[BOOM-SCHED] GATT 通道忙(${this.device.getGattTaskName()})，任务保留到下轮`
+			);
+			this.failManualTasks();
+			return { connected: false, ready: false } as GattSessionState;
+		}
+		const connected = await this.device.connection.switchToConnectMode("scheduler");
+		if (connected == false) {
+			logger.warn("bluetooth", "[BOOM-SCHED] 连接失败，任务保留到下轮");
+			this.failManualTasks();
+			return { connected: false, ready: false } as GattSessionState;
+		}
+		if (this.isFlushAborted(generation) == true)
+			return { connected: true, ready: false } as GattSessionState;
+		await sleepTimeout(EVENT_SYNC_AFTER_CONNECT_DELAY_MS);
+		if (this.isFlushAborted(generation) == true)
+			return { connected: true, ready: false } as GattSessionState;
+		const probe = await this.device.protocolProbe.check();
+		if (this.isFlushAborted(generation) == true)
+			return { connected: true, ready: false } as GattSessionState;
+		if (probe.status != "OK") {
+			this.device.health.recordUnresponsive();
+			this.failManualTasks();
+			logger.warn(
+				"bluetooth",
+				`[BOOM-SCHED] 设备协议探活失败，本轮任务保留: status=${probe.status}`
+			);
+			return { connected: true, ready: false } as GattSessionState;
+		}
+		// 探活已经读回了设备时间：偏了就在本轮顺手校掉。连接态扫描是停的，收不到广播，
+		// 设备 RTC 真偏了只能靠这里发现——绑定后的新设备往往就是这种情况。
+		this.requestTimeSyncFromProbe(probe);
+		return { connected: true, ready: true } as GattSessionState;
+	}
+
+	/** 按优先级跑完队列；执行期间入队的新任务下一圈自然捡到，不需要断连重来。 */
+	private async runTaskLoop(generation: number): Promise<void> {
+		let protocolHealthy = true;
+		while (this.queue.isEmpty == false && this.isFlushAborted(generation) == false) {
+			const task = this.queue.takeNext();
+			if (task == null) break;
+			const outcome = await this.runTask(task);
+			if (outcome == "STOP_DEVICE_UNRESPONSIVE") {
+				protocolHealthy = false;
+				this.device.health.recordUnresponsive();
+				break;
+			}
+			if (this.isFlushAborted(generation) == true) break;
+		}
+		if (protocolHealthy == true) this.device.health.recordHealthyConnection();
+	}
+
+	private async closeGattSession(): Promise<void> {
+		if (this.shouldRestoreBroadcast() == true) {
+			try {
+				await this.device.connection.switchToBroadcastMode();
+			} catch (e) {
+				logger.warn("bluetooth", "[BOOM-SCHED] 恢复广播失败:", e);
+			}
+			return;
+		}
+		try {
+			await this.device.connection.disconnectDevice();
+		} catch (e) {
+			logger.warn("bluetooth", "[BOOM-SCHED] 断开 GATT 失败:", e);
 		}
 	}
 
@@ -431,23 +441,22 @@ export class DeviceGattScheduler {
 		);
 		this.runningTask = task;
 		try {
-			if (task.kind == "timeSync") {
-				await this.runTimeSync(task);
-				return "CONTINUE";
+			switch (task.kind) {
+				case "timeSync":
+					await this.runTimeSync(task);
+					return "CONTINUE";
+				case "readEvent":
+					await this.runReadEvent(task);
+					return "CONTINUE";
+				case "historyRepair":
+					return await this.runHistoryRepair(task);
+				case "manualCommand":
+					await this.runManualCommand(task);
+					return "CONTINUE";
+				default:
+					logger.info("bluetooth", `[BOOM-SCHED] 任务类型暂未接入执行器: ${task.kind}`);
+					return "CONTINUE";
 			}
-			if (task.kind == "readEvent") {
-				await this.runReadEvent(task);
-				return "CONTINUE";
-			}
-			if (task.kind == "historyRepair") {
-				return await this.runHistoryRepair(task);
-			}
-			if (task.kind == "manualCommand") {
-				await this.runManualCommand(task);
-				return "CONTINUE";
-			}
-			logger.info("bluetooth", `[BOOM-SCHED] 任务类型暂未接入执行器: ${task.kind}`);
-			return "CONTINUE";
 		} finally {
 			this.runningTask = null;
 		}
