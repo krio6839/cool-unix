@@ -375,9 +375,7 @@ export class EventReader {
 	): Promise<EventDataHeaderResponse | null> {
 		const start = Date.now();
 		while (Date.now() - start < timeoutMs) {
-			if (this.eventDataHeaderSeqValue > beforeSeq) {
-				return this.latestEventDataHeader;
-			}
+			if (this.eventDataHeaderSeqValue > beforeSeq) return this.latestEventDataHeader;
 			await sleepTimeout(120);
 		}
 		return null;

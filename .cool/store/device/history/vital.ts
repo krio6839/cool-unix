@@ -581,9 +581,7 @@ export class VitalReader {
 	): Promise<VitalDataQueryResponse | null> {
 		const start = Date.now();
 		while (Date.now() - start < timeoutMs) {
-			if (this.vitalDataResponseSeqValue > beforeSeq) {
-				return this.latestVitalDataResponse;
-			}
+			if (this.vitalDataResponseSeqValue > beforeSeq) return this.latestVitalDataResponse;
 			await sleepTimeout(120);
 		}
 		return null;
