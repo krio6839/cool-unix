@@ -41,17 +41,17 @@
 			</view>
 			<view v-if="props.hasData" class="result-card">
 				<text class="title">{{ t("读取结果") }}</text>
-				<text>{{ props.vitalText.start }}</text>
-				<text>{{ props.vitalText.directionMinutes }}</text>
-				<text
+				<text class="card-text">{{ props.vitalText.start }}</text>
+				<text class="card-text">{{ props.vitalText.directionMinutes }}</text>
+				<text class="card-text"
 					>{{ t("有效秒") }}：{{ props.vitalText.valid }} · PPI：{{
 						props.vitalText.ppi
 					}}</text
 				>
-				<text>{{ props.vitalText.status }}</text>
-				<text>{{ props.vitalText.rmssdSdnn }}</text>
-				<text>{{ props.vitalText.vital }}</text>
-				<text>{{ props.autoDetail }}</text></view
+				<text class="card-text">{{ props.vitalText.status }}</text>
+				<text class="card-text">{{ props.vitalText.rmssdSdnn }}</text>
+				<text class="card-text">{{ props.vitalText.vital }}</text>
+				<text class="card-text">{{ props.autoDetail }}</text></view
 			>
 		</scroll-view>
 	</cl-popup>
@@ -133,16 +133,14 @@ function submitVital(): void {
 	flex-direction: column;
 }
 
-/* view 上不能写 color/font-size/line-height，下放到内部 text。 */
-.form-card text,
-.result-card text {
+/* uvue 只支持 class 选择器：文字样式挂在 .card-text 上，模板里逐个加 class。 */
+.card-text {
 	color: #e5e7eb;
 	font-size: 12px;
 	line-height: 18px;
 }
 
-.form-card .title,
-.result-card .title {
+.title {
 	color: #fff;
 	font-size: 14px;
 	font-weight: 700;
@@ -152,18 +150,15 @@ function submitVital(): void {
 .form-error {
 	margin-top: 9px;
 }
-.form-card .protocol-seconds,
-.result-card .protocol-seconds {
+.protocol-seconds {
 	color: #93c5fd;
 }
-.form-card .protocol-hint,
-.result-card .protocol-hint {
+.protocol-hint {
 	margin-top: 6px;
 	color: #94a3b8;
 	line-height: 16px;
 }
-.form-card .form-error,
-.result-card .form-error {
+.form-error {
 	color: #fecaca;
 }
 </style>

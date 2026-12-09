@@ -44,10 +44,10 @@
 				v-if="props.hasData"
 				class="result-card"
 				><text class="title">{{ t("事件结果") }}</text
-				><text>{{ props.eventHeader }}</text
-				><text>{{ t("事件数量") }}：{{ props.eventCount }}</text
-				><text>{{ props.eventItems }}</text
-				><text>{{ props.autoDetail }}</text></view
+				><text class="card-text">{{ props.eventHeader }}</text
+				><text class="card-text">{{ t("事件数量") }}：{{ props.eventCount }}</text
+				><text class="card-text">{{ props.eventItems }}</text
+				><text class="card-text">{{ props.autoDetail }}</text></view
 			></scroll-view
 		></cl-popup
 	>
@@ -132,16 +132,14 @@ function submitEvent(): void {
 	flex-direction: column;
 }
 
-/* view 上不能写 color/font-size/line-height，下放到内部 text。 */
-.form-card text,
-.result-card text {
+/* uvue 只支持 class 选择器：文字样式挂在 .card-text 上，模板里逐个加 class。 */
+.card-text {
 	color: #e5e7eb;
 	font-size: 12px;
 	line-height: 18px;
 }
 
-.form-card .title,
-.result-card .title {
+.title {
 	color: #fff;
 	font-size: 14px;
 	font-weight: 700;
@@ -151,12 +149,10 @@ function submitEvent(): void {
 .form-error {
 	margin-top: 9px;
 }
-.form-card .protocol-seconds,
-.result-card .protocol-seconds {
+.protocol-seconds {
 	color: #93c5fd;
 }
-.form-card .form-error,
-.result-card .form-error {
+.form-error {
 	color: #fecaca;
 }
 </style>
