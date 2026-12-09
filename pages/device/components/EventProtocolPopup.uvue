@@ -130,12 +130,18 @@ function submitEvent(): void {
 	background-color: #1f2937;
 	display: flex;
 	flex-direction: column;
+}
+
+/* view 上不能写 color/font-size/line-height，下放到内部 text。 */
+.form-card text,
+.result-card text {
 	color: #e5e7eb;
 	font-size: 12px;
 	line-height: 18px;
 }
 
-.title {
+.form-card .title,
+.result-card .title {
 	color: #fff;
 	font-size: 14px;
 	font-weight: 700;
@@ -145,10 +151,12 @@ function submitEvent(): void {
 .form-error {
 	margin-top: 9px;
 }
-.protocol-seconds {
+.form-card .protocol-seconds,
+.result-card .protocol-seconds {
 	color: #93c5fd;
 }
-.form-error {
+.form-card .form-error,
+.result-card .form-error {
 	color: #fecaca;
 }
 </style>

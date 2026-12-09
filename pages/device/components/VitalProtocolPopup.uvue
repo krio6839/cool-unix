@@ -131,12 +131,18 @@ function submitVital(): void {
 	background-color: #1f2937;
 	display: flex;
 	flex-direction: column;
+}
+
+/* view 上不能写 color/font-size/line-height，下放到内部 text。 */
+.form-card text,
+.result-card text {
 	color: #e5e7eb;
 	font-size: 12px;
 	line-height: 18px;
 }
 
-.title {
+.form-card .title,
+.result-card .title {
 	color: #fff;
 	font-size: 14px;
 	font-weight: 700;
@@ -146,15 +152,18 @@ function submitVital(): void {
 .form-error {
 	margin-top: 9px;
 }
-.protocol-seconds {
+.form-card .protocol-seconds,
+.result-card .protocol-seconds {
 	color: #93c5fd;
 }
-.protocol-hint {
+.form-card .protocol-hint,
+.result-card .protocol-hint {
 	margin-top: 6px;
 	color: #94a3b8;
 	line-height: 16px;
 }
-.form-error {
+.form-card .form-error,
+.result-card .form-error {
 	color: #fecaca;
 }
 </style>
