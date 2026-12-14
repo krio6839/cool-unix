@@ -181,16 +181,17 @@ const biometricForm = ref<BiometricForm>({
 	bhr: "0"
 });
 
+// 协议 2.1.1：gender 0 = Male，1 = Female（与 DeviceControlPopup 一致）
 const genderOptions: ClSelectOption[] = [
-	{ label: t("女"), value: 0 },
-	{ label: t("男"), value: 1 }
+	{ label: t("男"), value: 0 },
+	{ label: t("女"), value: 1 }
 ];
 
 const biometricSummary = computed((): string => {
 	deviceStore.stateVersion.value;
 	const info = deviceStore.biometric.info.value;
 	if (info == null) return "—";
-	const gender = info.gender == 1 ? t("男") : t("女");
+	const gender = info.gender == 1 ? t("女") : t("男");
 	return `${info.age}${t("岁")} · ${gender} · ${Math.round(info.height / 100)}cm · ${Math.round(info.weight / 100)}kg`;
 });
 

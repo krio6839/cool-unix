@@ -1050,6 +1050,7 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 ### 14.3 约束
 
 - **任何来源**的 0x35/0x36 响应（测试页、生产读写、设备主动回包）都走 `event-handler → biometric.applyInfo`：完整结构存 `biometric.info`，序号 `infoSeq`、时间 `infoReceivedAt`、位置镜像、storage 全由它更新。`event-handler` 不保留任何生物识别状态，页面显示只认 `biometric`，避免「读到了设备值但界面没变」。
+- **`applyInfo` 丢弃未初始化的回包**：设备重启后会先回一份空结构（身高/体重为 0，协议 2.1.1 的范围不允许 0），`isUninitializedBiometric` 识别后不落库，`info` 保持 null；心跳每轮都会再投一次 `maybeReadBiometric`，读请求走 scheduler 同名 key、同 key 只留一条，设备就绪的那一次自然补上。不丢弃的话界面会短暂显示「0 岁 · 0cm · 0kg」。同一判定也用于佩戴位置写回：设备没有有效整包时拒绝拼包，避免把 0 固化进设备。
 - 所有 0x35/0x36 走 `scheduler.runManualGattTask`（urgent），与历史读取、校时排同一个队列，不直接抢通道。
 - **0x35 写回包不可靠**：实测部分固件写完不回包（2.5s 无响应后连接被断开）。设置后固定 `sleep 150ms → 0x36 读回`，核对 `ppgPosition` 等于目标值才算成功，不拿写回包当唯一依据。
 - 本地缓存只跟随设备核对过的值：读回不一致按失败处理并回滚，不保留「假成功」。

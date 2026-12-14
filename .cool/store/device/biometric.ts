@@ -107,6 +107,18 @@ export function sameBiometric(a: VitalBiometric | null, b: VitalBiometric): bool
 }
 
 /**
+ * 是否为「未初始化 / 坏包」的生物识别结构。
+ *
+ * 设备重启后会先回一份未初始化的空结构；协议 2.1.1 里体重下限 1000、身高下限 10000，
+ * 所以 0 只可能是空包，不可能是合法值。NaN 同理来自坏包。
+ * 用它统一两处判定：读回包是否采纳、佩戴位置写回是否允许拼包。
+ */
+export function isUninitializedBiometric(info: VitalBiometric): boolean {
+	if (Number.isNaN(info.weight) || Number.isNaN(info.height)) return true;
+	return info.weight == 0 || info.height == 0;
+}
+
+/**
  * 等 0x35/0x36 响应。`expected` 非空时要求全字段一致；为空时只看序号 / 时间是否前进。
  *
  * 测试页与生产共用同一套判定：两边各写一份的话，改了生产忘了测试页，排障结论就会失真。
@@ -192,6 +204,12 @@ export class DeviceBiometric {
 	 */
 	applyInfo(info: VitalBiometric | null): void {
 		if (info == null) return;
+		// 设备重启后会先回一份未初始化的空结构。采纳它会把界面刷成「0 岁 · 0cm · 0kg」；
+		// 丢弃，等设备就绪后的正常回包（info 仍为空时心跳下一轮会再读一次）。
+		if (isUninitializedBiometric(info)) {
+			logger.warn("bluetooth", "[BOOM-BIO] 丢弃未初始化的生物识别回包:", info);
+			return;
+		}
 		this.info.value = info;
 		this.infoSeq.value = this.infoSeq.value + 1;
 		this.infoReceivedAt.value = Date.now();
@@ -277,13 +295,13 @@ export class DeviceBiometric {
 				let base = await this.ensureOnce();
 				// 拿不到完整结构就中止：用默认值拼包会把性别/体重/身高/年龄/BHR 写坏。
 				if (base == null) return false;
-				// 缓存里可能是重启前的 0 或半包；读到全 0 先强制重读一次再判断。
-				if (base.height == 0 || base.weight == 0) {
+				// 缓存里可能是重启前的空包；先强制重读一次再判断。
+				if (isUninitializedBiometric(base)) {
 					base = await this.readOnce();
 					if (base == null) return false;
 				}
-				// 重读仍是 0 说明设备确实没值。基于 0 写回会把 0 固化，拒绝这次改位置。
-				if (base.height == 0 || base.weight == 0) {
+				// 重读仍是空包说明设备确实没值。基于它写回会把 0 固化，拒绝这次改位置。
+				if (isUninitializedBiometric(base)) {
 					logger.warn(
 						"bluetooth",
 						"[BOOM] 设备生物识别为空，拒绝写佩戴位置，避免把 0 固化"

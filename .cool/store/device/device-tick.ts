@@ -201,10 +201,12 @@ export class DeviceTick {
 	}
 
 	/**
-	 * 生物识别读取：本地没有完整结构时（启动后首次）投一次 0x36。
+	 * 生物识别读取：本地没有完整结构时投 0x36，读到有效整包就停。
 	 *
-	 * 和事件读取一样不吃连接闸门——它只在 `biometric.info == null` 时触发，
-	 * 目的是让页面首屏直接有设备值，不是周期性同步。
+	 * 和事件读取一样不吃连接闸门——目的是让页面首屏直接有设备值，不是周期性同步。
+	 * 设备重启后可能连着回未初始化的空包（applyInfo 会丢弃、info 保持 null），
+	 * 那就每轮心跳再投一次：读请求走 scheduler 同名 key，同 key 只保留一条，
+	 * 设备就绪的那一次自然补上，不需要额外间隔。
 	 */
 	private maybeReadBiometric(): void {
 		if (this.device.biometric.info.value != null) return;
