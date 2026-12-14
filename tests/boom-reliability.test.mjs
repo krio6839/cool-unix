@@ -222,7 +222,7 @@ test("six popup components keep their responsibilities and bottom full-height pr
 		VitalProtocolPopup: ["0x3A", "0x3B", "cl-select-date", "协议秒", "directionOptions", "minutesOptions"],
 		EventProtocolPopup: ["0x3C", "0x3D", "cl-select-date", "协议秒"],
 		DeviceControlPopup: ["disconnect", "restore", "clear-error"],
-		DataDiagnosticsPopup: ["upload", "诊断日志"]
+		DataDiagnosticsPopup: ["upload"]
 	};
 	for (const [name, markers] of Object.entries(expectations)) {
 		const source = await readFile(`pages/device/components/${name}.uvue`, "utf8");
@@ -579,24 +579,14 @@ test("a failed repair cannot look like baseline progress just because the retent
 	assert.match(summary, /本段推进=0s/);
 });
 
-test("data diagnostics popup shows logs and defers full export to auto-archived files", async () => {
+test("data diagnostics popup only shows database views, logs live in archived files", async () => {
 	const source = await readFile("pages/device/components/DataDiagnosticsPopup.uvue", "utf8");
-	// 面板只渲染最近 200 条；全量日志靠自动落盘，不在弹窗里复制/导出。
-	assert.equal(source.includes("getLogsAsync(200)"), true);
-	assert.equal(source.includes("loadDiagnosticLogs"), true);
-	assert.equal(source.includes("刷新诊断日志"), true);
-	// 手动复制/导出已移除：它们只覆盖面板这一段，而落盘文件没有 1000 条上限。
+	// 日志只在 Download/BOOM/logs 的 txt 里看：App 内不再渲染日志列表，也不提供复制/导出。
+	assert.equal(source.includes("getLogsAsync"), false);
+	assert.equal(source.includes("诊断日志"), false);
+	assert.equal(source.includes("log-card"), false);
 	assert.equal(source.includes("uni.setClipboardData"), false);
 	assert.equal(source.includes("saveCsvToDownloads"), false);
-	assert.equal(source.includes("复制当前日志"), false);
-	assert.equal(source.includes("导出当前日志"), false);
-});
-
-test("data diagnostics log card uses high-contrast colors", async () => {
-	const source = await readFile("pages/device/components/DataDiagnosticsPopup.uvue", "utf8");
-	assert.equal(source.includes("#111827"), true);
-	assert.equal(source.includes("#f8fafc"), true);
-	assert.equal(source.includes("#94a3b8"), true);
 });
 
 test("protocol popups select human-readable time and submit Unix seconds", async () => {
@@ -1416,10 +1406,13 @@ test("diagnostic logs archive to txt in batches instead of only living in the 10
 		for (let i = 0; i < count; i++) r.diagnostics.record("info", "t", `${tag}-${i}`);
 	};
 
-	// 内存/SQLite 只留最近 1000 条；落盘是另一条不受上限约束的路径。
+	// 内存只留最近 1000 条；落盘是另一条不受上限约束的路径。
 	record(499, "a");
 	assert.equal(r.archived.length - base, 0, "archived before the batch was full");
 	record(1, "a");
+	// 写盘挂在 0ms 定时器上，不能落在触发它的那条回调里。
+	assert.equal(r.archived.length - base, 0, "archived synchronously inside record");
+	while (r.timers.length > 0) r.timers.shift()();
 	assert.equal(r.archived.length - base, 1, "a full batch was not archived");
 	const file = r.archived[base];
 	assert.equal(file.content.includes("a-0"), true, "oldest line of the batch was dropped");
@@ -1456,6 +1449,7 @@ test("an idle app still archives its logs instead of holding them in memory", as
 
 	// 到达下限且已超时 → 落盘。只按数量触发的话，空闲期这些日志会一直留在内存里。
 	r.diagnostics.record("info", "t", "idle-29");
+	while (r.timers.length > 0) r.timers.shift()();
 	assert.equal(r.archived.length - base, 1, "an overdue batch was never archived");
 	assert.equal((r.archived[base].content.match(/idle-/g) ?? []).length, 30);
 
@@ -1464,7 +1458,32 @@ test("an idle app still archives its logs instead of holding them in memory", as
 	assert.equal(r.archived.length - base, 1, "the interval did not reset after archiving");
 	r.dateOffsetMs += 6 * 60 * 1000;
 	r.diagnostics.record("info", "t", "tick");
+	while (r.timers.length > 0) r.timers.shift()();
 	assert.equal(r.archived.length - base, 2, "the next overdue batch was not archived");
+});
+
+test("error logs are archived to their own file and still stay in the stream", async (t) => {
+	const r = await createRuntime(t);
+	r.diagnostics.init();
+	r.diagnostics.flushArchiveNow();
+	const base = r.archived.length;
+
+	// 攒够 5 条立刻写 error-*.txt，不等流水攒满 500 条。
+	for (let i = 0; i < 5; i++) r.diagnostics.record("error", "t", `err-${i}`);
+	const errorFiles = r.archived.slice(base).filter((f) => f.fileName.startsWith("error-"));
+	assert.equal(errorFiles.length, 1, "errors were not archived separately");
+	assert.match(errorFiles[0].fileName, /^error-\d{6}-\d+\.txt$/);
+	assert.equal(errorFiles[0].content.includes("errors=5"), true);
+	assert.equal(errorFiles[0].content.includes("err-4"), true);
+	assert.equal(errorFiles[0].folderDay.length, 8, "error file must sit under the day folder");
+
+	// error 行同时留在流水里，报错前后的上下文不会断。
+	assert.equal(r.diagnostics.getLogs().at(-1).includes("err-4"), true);
+
+	for (let i = 0; i < 495; i++) r.diagnostics.record("info", "t", `pad-${i}`);
+	while (r.timers.length > 0) r.timers.shift()();
+	const stream = r.archived.slice(base).find((f) => f.fileName.startsWith("diagnostic-"));
+	assert.equal(stream.content.includes("err-4"), true, "the error line left the stream file");
 });
 
 test("broadcast ingest writes one second row carrying activity, with no sleep staging table", async (t) => {

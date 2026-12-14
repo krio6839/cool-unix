@@ -1,24 +1,7 @@
 <template>
 	<cl-popup v-model="show" :title="t('数据诊断')" direction="bottom" :size="680">
 		<scroll-view class="p-4 db-popup" scroll-y="true" style="height: 100%">
-			<view class="diagnostic-tabs">
-				<cl-button type="light" size="small" @tap="tab = 'database'">数据库</cl-button>
-				<cl-button type="light" size="small" @tap="tab = 'diagnostic'">诊断日志</cl-button>
-			</view>
-			<view v-if="tab != 'database'" class="log-card">
-				<view class="log-toolbar">
-					<cl-button
-						v-if="tab == 'diagnostic'"
-						type="light"
-						size="small"
-						@tap="loadDiagnosticLogs"
-						>刷新诊断日志</cl-button
-					>
-				</view>
-				<text v-for="(line, i) in diagnosticRows" :key="i">{{ line }}</text>
-				<text v-if="diagnosticRows.length == 0">暂无日志</text>
-			</view>
-			<view v-if="tab == 'database'">
+			<view>
 				<view class="mb-4 p-3 bg-gray-800 rounded">
 					<view class="flex flex-row flex-wrap">
 						<cl-button
@@ -143,8 +126,8 @@
 
 <script lang="ts" setup>
 //#ifndef H5
-import { computed, ref, watch } from "vue";
-import { bluetoothDataManager, bluetoothUploader, diagnostics, t } from "@/.cool";
+import { ref } from "vue";
+import { bluetoothDataManager, bluetoothUploader, t } from "@/.cool";
 import type {
 	PpiData,
 	RealtimeBroadcastRecord,
@@ -152,25 +135,9 @@ import type {
 	UploadTableStats,
 	HistorySessionDiagnostics
 } from "@/.cool";
-import type { DataDiagnosticsPopupProps } from "./types";
 
 const show = defineModel("show", {
 	default: false
-});
-const props = defineProps<DataDiagnosticsPopupProps>();
-const diagnosticLogs = computed<string[]>((): string[] => {
-	const value = props.diagnosticLogs;
-	if (value == null) return [];
-	return value;
-});
-const diagnosticRows = ref<string[]>(diagnosticLogs.value);
-const tab = ref<"database" | "diagnostic">("database");
-
-async function loadDiagnosticLogs(): Promise<void> {
-	diagnosticRows.value = await diagnostics.getLogsAsync(200);
-}
-watch(show, (visible: boolean) => {
-	if (visible) void loadDiagnosticLogs();
 });
 const loading = ref<boolean>(false);
 const titleText = ref<string>("-");
@@ -406,42 +373,6 @@ async function loadUnuploadedRows(): Promise<void> {
 <style lang="scss" scoped>
 .db-popup {
 	background-color: #2b2c28;
-}
-
-.diagnostic-tabs {
-	display: flex;
-	flex-direction: row;
-	flex-wrap: wrap;
-	margin-bottom: 12px;
-}
-
-.diagnostic-tabs .cl-button {
-	margin-right: 8px;
-	margin-bottom: 8px;
-}
-
-.log-toolbar {
-	display: flex;
-	flex-direction: row;
-	flex-wrap: wrap;
-	margin-bottom: 12px;
-}
-
-.log-toolbar .cl-button {
-	margin-right: 8px;
-	margin-bottom: 8px;
-}
-
-.log-card {
-	padding: 12px;
-	margin-bottom: 12px;
-	border-radius: 8px;
-	background-color: #111827;
-	display: flex;
-	flex-direction: column;
-	color: #f8fafc;
-	font-size: 12px;
-	line-height: 18px;
 }
 
 .db-row {

@@ -1,6 +1,5 @@
 import { config } from "@/config";
 import { router } from "../router";
-import { storage } from "../utils/storage";
 import {
 	formatAppClock,
 	formatAppDay,
@@ -8,19 +7,6 @@ import {
 	getAppTimezone
 } from "../utils/timezone";
 //#ifdef APP-ANDROID
-import {
-	openDatabase,
-	executeSql,
-	selectSql
-	//@ts-ignore
-} from "@/uni_modules/meibao-Sqlite";
-import type {
-	OpenDatabaseOptions,
-	ExecuteSqlOptions,
-	SelectSqlOptions,
-	SelectSqlResult
-	//@ts-ignore
-} from "@/uni_modules/meibao-Sqlite";
 //@ts-ignore
 import { saveLogToDownloads } from "@/uni_modules/boom-csv-saver";
 //#endif
@@ -37,15 +23,13 @@ export type DiagnosticRequestContext = {
 	detail?: any | null;
 };
 
-const LOG_STORAGE_KEY = "boom_diagnostic_logs";
-const DB_NAME = "diagnostics_db";
 const MAX_LOGS = 1000;
 /**
  * 累积多少条就自动落盘一个 txt。
  *
- * 内存和 SQLite 都只保留最近 MAX_LOGS 条，长时间运行的详细日志会被覆盖掉。
- * 落盘的是另一条不受上限约束的路径：攒够一批就写进 Download/BOOM/logs，
- * 排查时按时间取文件即可，不再受“1000 行缓冲区”限制。
+ * 内存只保留最近 MAX_LOGS 条，长时间运行的详细日志会被覆盖掉。落盘是另一条
+ * 不受上限约束的路径：攒够一批就写进 Download/BOOM/logs，排查时按时间取文件
+ * 即可，不再受“1000 行缓冲区”限制。
  *
  * 500 条约 100KB：一轮 120 秒补录（约 82 页）大致就是一个文件，既能一次看完整轮，
  * 又不会大到打不开。
@@ -62,6 +46,18 @@ const ARCHIVE_FLUSH_INTERVAL_MS = 5 * 60 * 1000;
 const ARCHIVE_FLUSH_MIN_COUNT = 30;
 /** 落盘缓冲的上限，防止写文件持续失败时内存无限增长。 */
 const ARCHIVE_BUFFER_LIMIT = 5000;
+/**
+ * 报错单独存一份：流水文件里 error 行会被前后几百条 info 夹住，排查时得从头翻。
+ * 这里只收 level=error，攒够或超时就写 error-*.txt；error 行同时仍留在流水里，
+ * 保留“报错前后发生了什么”的上下文。
+ */
+const ERROR_FLUSH_COUNT = 5;
+/**
+ * 报错稀少，可能半天只有一条，之后很久没有新日志。靠定时器兜底落盘，
+ * 不能像流水那样等“下一条日志顺带检查”。
+ */
+const ERROR_FLUSH_DELAY_MS = 5 * 1000;
+const ERROR_BUFFER_LIMIT = 500;
 
 type DiagnosticArchiveEntry = {
 	text: string;
@@ -74,6 +70,11 @@ function stringify(value: any | null): string {
 	if (value == null) return "";
 	if (typeof value == "string") return value;
 	if (typeof value == "number" || typeof value == "boolean") return `${value}`;
+	// Error 的 message 是不可枚举属性，JSON.stringify 只会得到 {}，
+	// 报错内容会整段丢失。UTS 的 Error 只有 name/message，没有 stack。
+	if (value instanceof Error) {
+		return `${value.name}: ${value.message}`;
+	}
 
 	try {
 		return JSON.stringify(value);
@@ -90,38 +91,26 @@ function getCurrentRoute(): string {
 	}
 }
 
-function readLogs(): string[] {
-	const logs = storage.get(LOG_STORAGE_KEY);
-	if (!Array.isArray(logs)) return [];
-	return (logs as any[]).map((item) => stringify(item));
-}
-
-function escapeSqlText(value: string): string {
-	return value.replace(/'/g, "''");
-}
-
 class Diagnostics {
 	private initialized = false;
 	private logs: string[] = [];
-	private dbReady = false;
-	private dbAvailable = false;
-	private dbReadyTask: Promise<boolean> | null = null;
-	private writeTask: Promise<void> = Promise.resolve();
 	/** 待落盘的日志。攒够一批或超时就写一个 txt 文件。 */
 	private archiveBuffer: DiagnosticArchiveEntry[] = [];
+	/** 待落盘的报错，单独成文件。 */
+	private errorBuffer: DiagnosticArchiveEntry[] = [];
 	/** 已落盘的文件数，用于文件名去重。 */
 	private archiveSeq = 0;
 	/** 上次落盘的时间，用于空闲期定时落盘。 */
 	private lastArchiveAt = 0;
+	/** 待执行的落盘定时器；0 表示没有。 */
+	private archiveFlushTimer = 0;
+	private errorFlushTimer = 0;
 
 	init(): void {
 		if (this.initialized) return;
 		this.initialized = true;
 		// 时间线从启动开始算：空转的进程不会因为“距上次落盘很久”立刻写出碎文件。
 		this.lastArchiveAt = new Date().getTime();
-		const legacyLogs = readLogs();
-		this.logs = legacyLogs;
-		this.dbReadyTask = this.initDatabase(legacyLogs);
 		this.record("info", "diagnostics", "诊断日志已启动", this.getDeviceSummary());
 	}
 
@@ -145,37 +134,54 @@ class Diagnostics {
 			this.logs = this.logs.slice(this.logs.length - MAX_LOGS);
 		}
 		this.appendArchive(item, now);
-
-		try {
-			if (this.dbAvailable) {
-				this.enqueueWrite(item);
-			} else {
-				storage.set(LOG_STORAGE_KEY, this.logs, 0);
-			}
-		} catch (_e) {
-			// Storage full or unavailable. Keep the in-memory buffer for this session.
+		if (level == "error") {
+			this.appendErrorArchive(item, now);
 		}
 	}
 
 	/**
-	 * 把日志追加进落盘缓冲，攒够一批就异步写文件。
+	 * 把日志追加进落盘缓冲，攒够一批就写文件。
 	 *
-	 * 这里不 await：record 会被 BLE 回调高频调用，同步写文件会拖住调用方。
-	 * 写失败只丢这一批缓冲，不影响内存与 SQLite 里的日志。
+	 * 日志的唯一去处是文件：App 内不再展示，也没有数据库副本。
 	 */
-	private appendArchive(item: string, timestamp: number): void {
-		this.archiveBuffer.push({
-			text: item,
-			day: formatAppDay(timestamp),
-			clock: formatAppClock(timestamp),
-			timezone: getAppTimezone(timestamp)
-		} as DiagnosticArchiveEntry);
+	private appendArchive(text: string, timestamp: number): void {
+		this.archiveBuffer.push(this.createEntry(text, timestamp));
 		if (this.archiveBuffer.length > ARCHIVE_BUFFER_LIMIT) {
 			this.archiveBuffer = this.archiveBuffer.slice(
 				this.archiveBuffer.length - ARCHIVE_BUFFER_LIMIT
 			);
 		}
 		this.maybeFlushArchive();
+	}
+
+	/** 报错额外进一条独立缓冲，攒够或超时写成 error-*.txt。 */
+	private appendErrorArchive(text: string, timestamp: number): void {
+		this.errorBuffer.push(this.createEntry(text, timestamp));
+		if (this.errorBuffer.length > ERROR_BUFFER_LIMIT) {
+			this.errorBuffer = this.errorBuffer.slice(
+				this.errorBuffer.length - ERROR_BUFFER_LIMIT
+			);
+		}
+		if (this.errorBuffer.length >= ERROR_FLUSH_COUNT) {
+			this.flushErrorArchive();
+			return;
+		}
+		// 报错之后可能很久没有新日志，不能像流水那样等“下一条日志顺带检查”。
+		if (this.errorFlushTimer != 0) return;
+		// @ts-ignore setTimeout 在 UTS 不同平台返回类型不一,这里用 number 容器
+		this.errorFlushTimer = setTimeout(() => {
+			this.errorFlushTimer = 0;
+			this.flushErrorArchive();
+		}, ERROR_FLUSH_DELAY_MS);
+	}
+
+	private createEntry(text: string, timestamp: number): DiagnosticArchiveEntry {
+		return {
+			text: text,
+			day: formatAppDay(timestamp),
+			clock: formatAppClock(timestamp),
+			timezone: getAppTimezone(timestamp)
+		} as DiagnosticArchiveEntry;
 	}
 
 	/**
@@ -187,44 +193,102 @@ class Diagnostics {
 	 */
 	private maybeFlushArchive(): void {
 		if (this.archiveBuffer.length == 0) return;
-		if (this.archiveBuffer.length >= ARCHIVE_FLUSH_COUNT) return this.flushArchive();
+		if (this.archiveBuffer.length >= ARCHIVE_FLUSH_COUNT) return this.scheduleFlush();
 		const overdue =
 			this.archiveBuffer.length >= ARCHIVE_FLUSH_MIN_COUNT &&
 			new Date().getTime() - this.lastArchiveAt >= ARCHIVE_FLUSH_INTERVAL_MS;
-		if (overdue == true) this.flushArchive();
+		if (overdue) this.scheduleFlush();
 	}
 
+	/**
+	 * 写文件是同步 IO（MediaStore 事务 + 约 100KB 写入），绝不能落在触发它的那条
+	 * BLE 回调里。这里只挂一个 0ms 定时器，把真正的写盘推到宏任务，回调先返回。
+	 */
+	private scheduleFlush(): void {
+		if (this.archiveFlushTimer != 0) return;
+		// @ts-ignore setTimeout 在 UTS 不同平台返回类型不一,这里用 number 容器
+		this.archiveFlushTimer = setTimeout(() => {
+			this.archiveFlushTimer = 0;
+			this.flushArchive();
+		}, 0);
+	}
+
+	/** 把缓冲里同一天、同一时区的日志写成一批文件。 */
 	private flushArchive(): void {
 		if (this.archiveBuffer.length == 0) return;
-		const batch = this.archiveBuffer;
-		this.archiveBuffer = [];
+
 		try {
-			//#ifdef APP-ANDROID
-			let from = 0;
-			while (from < batch.length) {
-				const first = batch[from];
-				let to = from + 1;
-				while (
-					to < batch.length &&
-					batch[to].day == first.day &&
-					batch[to].timezone == first.timezone
-				) {
-					to++;
-				}
-				const texts: string[] = [];
-				for (let i = from; i < to; i++) texts.push(batch[i].text);
-				saveLogToDownloads(
-					`diagnostic-${this.archiveStamp(first.clock)}.txt`,
-					this.formatText(texts),
-					first.day
-				);
-				from = to;
-			}
-			//#endif
+			this.writeEntries(this.archiveBuffer, "diagnostic", "logs");
 			this.lastArchiveAt = new Date().getTime();
 		} catch (_e) {
-			// 落盘失败不影响内存/数据库日志，也不重试：下一次攒够会再写一个新文件。
+			// 落盘失败不影响内存日志，也不重试：下一次攒够会再写一个新文件。
 		}
+
+		this.archiveBuffer = [];
+	}
+
+	private flushErrorArchive(): void {
+		if (this.errorFlushTimer != 0) {
+			clearTimeout(this.errorFlushTimer);
+			this.errorFlushTimer = 0;
+		}
+		if (this.errorBuffer.length == 0) return;
+
+		try {
+			this.writeEntries(this.errorBuffer, "error", "errors");
+		} catch (_e) {
+			// 同流水：失败就丢这一批，下一次报错会再开一个文件。
+		}
+
+		this.errorBuffer = [];
+	}
+
+	/**
+	 * 按天/时区分组写文件：文件名里的日期由目录表达，跨天混在一起会错位。
+	 * 前缀区分流水（diagnostic）与报错（error）。
+	 */
+	private writeEntries(
+		entries: DiagnosticArchiveEntry[],
+		prefix: string,
+		label: string
+	): void {
+		//#ifdef APP-ANDROID
+		if (entries.length == 0) return;
+
+		let day = entries[0].day;
+		let timezone = entries[0].timezone;
+		let clock = entries[0].clock;
+		let texts: string[] = [];
+
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (entry.day != day || entry.timezone != timezone) {
+				if (texts.length > 0) {
+					this.writeArchiveFile(prefix, clock, day, this.formatText(texts, label));
+				}
+				texts = [];
+				clock = entry.clock;
+				day = entry.day;
+				timezone = entry.timezone;
+			}
+			texts.push(entry.text);
+		}
+
+		if (texts.length > 0) {
+			this.writeArchiveFile(prefix, clock, day, this.formatText(texts, label));
+		}
+		//#endif
+	}
+
+	private writeArchiveFile(
+		prefix: string,
+		clock: string,
+		day: string,
+		content: string
+	): void {
+		//#ifdef APP-ANDROID
+		saveLogToDownloads(`${prefix}-${this.archiveStamp(clock)}.txt`, content, day);
+		//#endif
 	}
 
 	/**
@@ -232,7 +296,12 @@ class Diagnostics {
 	 * 缓冲区里的日志还没进过磁盘，丢了就再也拿不回来。
 	 */
 	flushArchiveNow(): void {
+		if (this.archiveFlushTimer != 0) {
+			clearTimeout(this.archiveFlushTimer);
+			this.archiveFlushTimer = 0;
+		}
 		this.flushArchive();
+		this.flushErrorArchive();
 	}
 
 	/** 文件名用当天内的时刻，便于同一目录里按时间排序；日期已由目录表达。 */
@@ -242,7 +311,10 @@ class Diagnostics {
 	}
 
 	captureException(error: any | null, tag: string = "exception"): void {
-		this.record("error", tag, stringify(error), error);
+		// message 只放首行做摘要，detail 放完整内容（含堆栈）；两边都塞全量会重复一遍。
+		const text = stringify(error);
+		const lines = text.split("\n");
+		this.record("error", tag, lines.length > 0 ? lines[0] : text, text);
 	}
 
 	captureRequest(ctx: DiagnosticRequestContext): void {
@@ -260,91 +332,24 @@ class Diagnostics {
 		this.record("error", "request", message, ctx.detail == null ? null : ctx.detail);
 	}
 
+	/** 最近 MAX_LOGS 条的内存副本，只给测试与排查兜底用；页面不再读取。 */
 	getLogs(): string[] {
 		return this.logs;
 	}
 
-	async getLogsAsync(limit: number = 0): Promise<string[]> {
-		if (this.dbReadyTask != null) {
-			await this.dbReadyTask;
-			await this.writeTask;
-		}
-
-		if (this.dbAvailable && this.dbReady) {
-			const sql =
-				limit > 0
-					? `SELECT message FROM (SELECT id, message FROM diagnostic_logs ORDER BY id DESC LIMIT ${limit}) ORDER BY id ASC`
-					: "SELECT message FROM diagnostic_logs ORDER BY id ASC";
-			const result = await this.query(sql);
-			if (result != null) {
-				const logs: string[] = [];
-				for (let i = 0; i < result.rows.length; i++) {
-					logs.push(result.rows[i][0] as string);
-				}
-				if (limit == 0) {
-					this.logs = logs;
-				}
-				return logs;
-			}
-		}
-
-		const logs = readLogs();
-		return limit > 0 && logs.length > limit ? logs.slice(logs.length - limit) : logs;
-	}
-
-	getMaxLogs(): number {
-		return MAX_LOGS;
-	}
-
-	async getLogCountAsync(): Promise<number> {
-		if (this.dbReadyTask != null) {
-			await this.dbReadyTask;
-			await this.writeTask;
-		}
-
-		if (this.dbAvailable && this.dbReady) {
-			return await this.getDbLogCount();
-		}
-
-		return readLogs().length;
-	}
-
-	async clear(): Promise<void> {
+	clear(): void {
 		// 清空前先把没落盘的余量写到文件：缓冲区里的内容还没进过磁盘，
-		// 直接丢掉等于用户以为“清空的是屏幕上这些”，实际连同没看过的日志一起没了。
-		this.flushArchive();
-		// 先等初始化读完库再重置内存：initDatabase 结束时会把读到的历史日志回填进
-		// logs，早于它清空就会被这次回填覆盖——刚启动就点清空会看起来没生效。
-		if (this.dbReadyTask != null) {
-			await this.dbReadyTask;
-		}
-		await this.writeTask;
+		// 直接丢掉等于连同没看过的日志一起没了。
+		this.flushArchiveNow();
 		this.logs = [];
-		storage.remove(LOG_STORAGE_KEY);
-		if (this.dbAvailable && this.dbReady) {
-			await this.execute("DELETE FROM diagnostic_logs");
-		}
 	}
 
-	toText(limit: number = 0): string {
-		const pickedLogs =
-			limit > 0 && this.logs.length > limit
-				? this.logs.slice(this.logs.length - limit)
-				: this.logs;
-		return this.formatText(pickedLogs);
-	}
-
-	async toTextAsync(limit: number = 0): Promise<string> {
-		const logs = await this.getLogsAsync(limit);
-		return this.formatText(logs);
-	}
-
-	private formatText(pickedLogs: string[]): string {
+	private formatText(pickedLogs: string[], label: string): string {
 		const lines: string[] = [];
 
 		lines.push(`${config.name} diagnostics`);
 		lines.push(this.getDeviceSummary());
-		lines.push(`logs=${pickedLogs.length}/${MAX_LOGS}`);
+		lines.push(`${label}=${pickedLogs.length}`);
 		lines.push("");
 
 		pickedLogs.forEach((item) => {
@@ -355,159 +360,10 @@ class Diagnostics {
 		return lines.join("\n");
 	}
 
-	private enqueueWrite(message: string): void {
-		this.writeTask = this.writeTask
-			.then(async () => {
-				if (this.dbReadyTask != null) {
-					await this.dbReadyTask;
-				}
-				if (!this.dbAvailable || !this.dbReady) {
-					storage.set(LOG_STORAGE_KEY, this.logs, 0);
-					return;
-				}
-				await this.insertLog(message);
-				await this.trimLogs();
-			})
-			.catch((_e) => {
-				this.dbAvailable = false;
-				storage.set(LOG_STORAGE_KEY, this.logs, 0);
-			});
-	}
-
-	private async initDatabase(legacyLogs: string[]): Promise<boolean> {
-		//#ifdef APP-ANDROID
-		this.dbAvailable = true;
-		const opened = await this.openDatabase();
-		if (!opened) {
-			this.dbAvailable = false;
-			return false;
-		}
-
-		const tableReady = await this.execute(`CREATE TABLE IF NOT EXISTS diagnostic_logs (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			created_at INTEGER NOT NULL,
-			message TEXT NOT NULL
-		)`);
-		if (!tableReady) {
-			this.dbAvailable = false;
-			return false;
-		}
-
-		this.dbReady = true;
-		const count = await this.getDbLogCount();
-		if (count == 0 && legacyLogs.length > 0) {
-			for (let i = 0; i < legacyLogs.length; i++) {
-				await this.insertLog(legacyLogs[i]);
-			}
-			await this.trimLogs();
-			storage.remove(LOG_STORAGE_KEY);
-		}
-
-		const persistedLogs = await this.query(
-			"SELECT message FROM diagnostic_logs ORDER BY id ASC"
-		);
-		if (persistedLogs != null) {
-			const logs: string[] = [];
-			for (let i = 0; i < persistedLogs.rows.length; i++) {
-				logs.push(persistedLogs.rows[i][0] as string);
-			}
-			this.logs = logs;
-		}
-		return true;
-		//#endif
-		//#ifndef APP-ANDROID
-		this.dbAvailable = false;
-		return false;
-		//#endif
-	}
-
-	private openDatabase(): Promise<boolean> {
-		//#ifdef APP-ANDROID
-		return new Promise((resolve) => {
-			const options: OpenDatabaseOptions = {
-				name: DB_NAME,
-				success: (_res) => {
-					resolve(true);
-				},
-				fail: (err) => {
-					resolve(err.errCode == 9000002);
-				}
-			};
-			openDatabase(options);
-		});
-		//#endif
-		//#ifndef APP-ANDROID
-		return Promise.resolve(false);
-		//#endif
-	}
-
-	private execute(sql: string): Promise<boolean> {
-		//#ifdef APP-ANDROID
-		return new Promise((resolve) => {
-			const options: ExecuteSqlOptions = {
-				name: DB_NAME,
-				sql,
-				success: (_res) => {
-					resolve(true);
-				},
-				fail: (_err) => {
-					resolve(false);
-				}
-			};
-			executeSql(options);
-		});
-		//#endif
-		//#ifndef APP-ANDROID
-		return Promise.resolve(false);
-		//#endif
-	}
-
-	private query(sql: string): Promise<SelectSqlResult | null> {
-		//#ifdef APP-ANDROID
-		return new Promise((resolve) => {
-			const options: SelectSqlOptions = {
-				name: DB_NAME,
-				sql,
-				success: (res) => {
-					resolve(res);
-				},
-				fail: (_err) => {
-					resolve(null);
-				}
-			};
-			selectSql(options);
-		});
-		//#endif
-		//#ifndef APP-ANDROID
-		return Promise.resolve(null);
-		//#endif
-	}
-
-	private async insertLog(message: string): Promise<void> {
-		const createdAt = new Date().getTime();
-		await this.execute(
-			`INSERT INTO diagnostic_logs (created_at, message) VALUES (${createdAt}, '${escapeSqlText(message)}')`
-		);
-	}
-
-	private async trimLogs(): Promise<void> {
-		await this.execute(
-			`DELETE FROM diagnostic_logs WHERE id NOT IN (SELECT id FROM diagnostic_logs ORDER BY id DESC LIMIT ${MAX_LOGS})`
-		);
-	}
-
-	private async getDbLogCount(): Promise<number> {
-		const result = await this.query("SELECT COUNT(*) FROM diagnostic_logs");
-		if (result == null || result.rows.length == 0) return 0;
-		const value = parseInt(result.rows[0][0] as string);
-		return isNaN(value) ? 0 : value;
-	}
-
 	private getDeviceSummary(): string {
 		try {
 			const info = uni.getSystemInfoSync();
 			return stringify({
-				app: config.name,
 				platform: info.platform,
 				system: info.system,
 				model: info.model,

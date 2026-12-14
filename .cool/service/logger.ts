@@ -55,6 +55,11 @@ class Logger {
 		if (value == null) return "";
 		if (typeof value == "string") return value;
 		if (typeof value == "number" || typeof value == "boolean") return `${value}`;
+		// 与 diagnostics.stringify 同理：Error 的 message 不可枚举，
+		// 直接 JSON.stringify 只会得到 {}。UTS 的 Error 没有 stack。
+		if (value instanceof Error) {
+			return `${value.name}: ${value.message}`;
+		}
 		try {
 			return JSON.stringify(value);
 		} catch (_e) {

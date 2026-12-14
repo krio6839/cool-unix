@@ -45,8 +45,9 @@ export default {
 	},
 	onHide: function () {
 		console.log("App Hide");
-		// 进程随时可能被系统回收：把还没攒够一批的日志先落盘，否则这段就丢了。
-		// diagnostics.flushArchiveNow();
+		// 进程随时可能被系统回收：把还没攒够一批的日志同步落盘，否则这段就丢了。
+		// 平时的落盘挂在 0ms 定时器上，切后台这一下不一定来得及跑。
+		diagnostics.flushArchiveNow();
 		runKeepAliveTick("hide");
 	},
 	onExit: function () {

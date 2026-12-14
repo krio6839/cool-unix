@@ -82,4 +82,3 @@ export type DevicePopupPayload = {
 };
 export type DeviceControlPopupProps = { busy: boolean; isDisabled: (cmd: string) => boolean };
 export type DeviceReadItem = { cmd: string; label: string };
-export type DataDiagnosticsPopupProps = { diagnosticLogs?: string[] };

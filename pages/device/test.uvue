@@ -225,7 +225,6 @@ import {
 	dayUts,
 	decodeAdvStatus,
 	formatRealtimeMetric,
-	router,
 	t,
 	useStore
 } from "@/.cool";
@@ -549,10 +548,6 @@ function toggleMoreSection(): void {
 
 function openDatabasePopup(): void {
 	databasePopupVisible.value = true;
-}
-
-function openDiagnosticsPage(): void {
-	router.to("/pages/set/diagnostics");
 }
 
 function clearManualRawHex(): void {
