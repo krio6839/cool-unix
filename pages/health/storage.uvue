@@ -33,7 +33,7 @@
 			<Status :items="energyItems"></Status>
 
 			<!-- 当日能量曲线 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'当日能量曲线'"
 				:option-data="energyChartOption"
 				:height="200"
@@ -41,7 +41,7 @@
 			></Chart>
 
 			<!-- 身体储能趋势 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'身体储能趋势'"
 				:option-data="bodyEnergyChartOption"
 				:height="200"
@@ -54,29 +54,17 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore } from "@/.cool";
+import { isMp, dayUts, useStore, createAreaGradient, getDaysFromOption, createCategoryAxis, createGrid, createValueAxis } from "@/.cool";
 import type { HealthItem, TimeValuePair, DateValuePair } from "@/.cool";
 import { ref, computed, onMounted, watch } from "vue";
 import Header from "./components/header.uvue";
 import Status from "./components/status.uvue";
-import Chart from "./components/chart.uvue";
+import Chart from "@/components/chart.uvue";
 
 const { device, energy } = useStore();
 const currentDate = ref<string>(dayUts().format("YYYY-MM-DD"));
 const trendDays = ref<string>("7d");
 
-function getDaysFromOption(option: string): number {
-	if (option == "7d") {
-		return 7;
-	}
-	if (option == "14d") {
-		return 14;
-	}
-	if (option == "30d") {
-		return 30;
-	}
-	return 7;
-}
 
 function fetchEnergyStatus(): Promise<void> {
 	return energy.fetchStatus(device.boundDeviceId, currentDate.value).catch((err) => {
@@ -120,43 +108,10 @@ const energyChartOption = computed((): UTSJSONObject => {
 	const valueData = chartData.map((item: TimeValuePair) => item.value);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: timeData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(timeData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "能量",
@@ -168,25 +123,7 @@ const energyChartOption = computed((): UTSJSONObject => {
 					color: "#D2FF5C",
 					width: 2
 				},
-				areaStyle: {
-					color: {
-						type: "linear",
-						x: 0,
-						y: 0,
-						x2: 0,
-						y2: 1,
-						colorStops: [
-							{
-								offset: 0,
-								color: "rgba(76, 175, 80, 0.3)"
-							},
-							{
-								offset: 1,
-								color: "rgba(76, 175, 80, 0.1)"
-							}
-						]
-					}
-				}
+				areaStyle: createAreaGradient("rgba(76, 175, 80, 0.3)", "rgba(76, 175, 80, 0.1)")
 			}
 		]
 	};
@@ -207,43 +144,10 @@ const bodyEnergyChartOption = computed((): UTSJSONObject => {
 	);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: dateData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(dateData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "身体储能",

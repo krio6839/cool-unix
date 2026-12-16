@@ -17,13 +17,14 @@
 			</view>
 		</view>
 		<view class="h-40 bg-[#2a2a26] rounded-xl p-3">
-			<l-echart ref="chartRef" @finished="initChart"></l-echart>
+			<Chart :option-data="chartOption" :height="130" class="!mb-0"></Chart>
 		</view>
 	</view>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch, type PropType } from "vue";
+import Chart from "@/components/chart.uvue";
 import type { SportData, TimeRange as TimeRangeType } from "../types";
 import type { ClTabsItem } from "@/uni_modules/cool-ui";
 
@@ -48,41 +49,17 @@ const timeRangeList = ref<ClTabsItem[]>([
 	{ label: "年", value: "year" }
 ]);
 
-// 图表引用
-// @ts-ignore
-const chartRef = ref<LEchartComponentPublicInstance | null>(null);
-
-// #ifdef MP
-// @ts-ignore
-const echarts = require("../../../uni_modules/lime-echart/static/echarts.min.js");
-// #endif
-// #ifndef MP
-// @ts-ignore
-const echarts = null;
-// #endif
-
-// 初始化图表
-async function initChart() {
-	if (chartRef.value == null) return;
+const chartOption = computed((): UTSJSONObject => {
 	const sportData = props.sportData;
-	if (sportData == null) return;
-	const chart = await chartRef.value!.init(echarts);
-	const xAxisData = sportData.peakMoments.map((item) => item.time);
-	const seriesData = sportData.peakMoments.map((item) => item.value);
-
-	const option = {
+	const peakMoments = sportData != null ? sportData.peakMoments : [];
+	const xAxisData = peakMoments.map((item) => item.time);
+	const seriesData = peakMoments.map((item) => item.value);
+	return {
 		tooltip: {
 			trigger: "axis",
 			axisPointer: {
 				type: "shadow"
 			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
 		},
 		xAxis: {
 			type: "category",
@@ -101,16 +78,7 @@ async function initChart() {
 			}
 		},
 		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
+			type: "value"
 		},
 		series: [
 			{
@@ -122,9 +90,8 @@ async function initChart() {
 				barWidth: "60%"
 			}
 		]
-	};
-	chart.setOption(option);
-}
+	} as UTSJSONObject;
+});
 
 // 监听时间范围变化
 watch(timeRange, (newRange: TimeRangeType) => {

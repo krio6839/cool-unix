@@ -56,7 +56,7 @@
 			</view>
 
 			<!-- 趋势图表 -->
-			<Chart :option-data="chartOption" :height="200" :show-footer="false"></Chart>
+			<Chart class="mb-6" :option-data="chartOption" :height="200" :show-footer="false"></Chart>
 			<cl-tabs
 				v-model="currentTimeRange"
 				:list="timeRanges"
@@ -91,12 +91,12 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore } from "@/.cool";
+import { isMp, dayUts, useStore, createAreaGradient, createGrid, getDaysFromOption, createCategoryAxis, createValueAxis } from "@/.cool";
 import { ref, computed, onMounted } from "vue";
 import type { TsbReferenceItem } from "./types";
 import type { ClTabsItem } from "@/uni_modules/cool-ui";
 
-import Chart from "./components/chart.uvue";
+import Chart from "@/components/chart.uvue";
 
 const { device, recovery } = useStore();
 
@@ -118,18 +118,6 @@ const tsbReference: TsbReferenceItem[] = [
 	{ range: "-25>TSB", status: "极度疲劳" }
 ];
 
-function getDaysFromOption(option: string): number {
-	if (option == "7d") {
-		return 7;
-	}
-	if (option == "30d") {
-		return 30;
-	}
-	if (option == "60d") {
-		return 60;
-	}
-	return 7;
-}
 
 async function fetchRecoveryStatus() {
 	await recovery.fetchStatus(device.boundDeviceId);
@@ -174,43 +162,10 @@ const chartOption = computed((): UTSJSONObject => {
 	);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 30,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: dateData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(),
+		xAxis: createCategoryAxis(dateData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "ATL",
@@ -222,25 +177,7 @@ const chartOption = computed((): UTSJSONObject => {
 				lineStyle: {
 					width: 2
 				},
-				areaStyle: {
-					color: {
-						type: "linear",
-						x: 0,
-						y: 0,
-						x2: 0,
-						y2: 1,
-						colorStops: [
-							{
-								offset: 0,
-								color: "rgba(210, 255, 92, 0.3)"
-							},
-							{
-								offset: 1,
-								color: "rgba(210, 255, 92, 0)"
-							}
-						]
-					}
-				}
+				areaStyle: createAreaGradient("rgba(210, 255, 92, 0.3)", "rgba(210, 255, 92, 0)")
 			},
 			{
 				name: "CTL",

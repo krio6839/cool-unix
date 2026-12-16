@@ -42,7 +42,7 @@
 			</view>
 		</view>
 
-		<Chart
+		<Chart class="mb-6"
 			:height="200"
 			:option-data="chartOption"
 			:show-tool="false"
@@ -54,7 +54,7 @@
 <script lang="ts" setup>
 import type { TimeValuePair } from "@/.cool";
 import { computed } from "vue";
-import { useStore } from "@/.cool";
+import { useStore, createAreaGradient, createGrid, createCategoryAxis } from "@/.cool";
 
 type MetricItem = {
 	icon: string;
@@ -80,7 +80,7 @@ const activeMetric = defineModel<ModelValue>("activeMetric", {
 	default: "heartRate"
 });
 
-import Chart from "./chart.uvue";
+import Chart from "@/components/chart.uvue";
 
 const metricList: MetricItem[] = [
 	{
@@ -167,23 +167,9 @@ const chartOption = computed(() => {
 	const axisRange = getAxisRange(values, defaultMin, defaultMax);
 	const option = {
 		title: { show: false },
-		tooltip: {
-			trigger: "axis",
-			textStyle: { color: "#fff" }
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 30,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: xAxisData,
-			axisLabel: { color: "rgba(255,255,255,0.6)" },
-			axisLine: { lineStyle: { color: "rgba(255,255,255,0.2)" } }
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(),
+		xAxis: createCategoryAxis(xAxisData),
 		yAxis: {
 			type: "value",
 			min: axisRange.min,
@@ -199,19 +185,7 @@ const chartOption = computed(() => {
 				data: values,
 				itemStyle: { color: color },
 				lineStyle: { width: 2 },
-				areaStyle: {
-					color: {
-						type: "linear",
-						x: 0,
-						y: 0,
-						x2: 0,
-						y2: 1,
-						colorStops: [
-							{ offset: 0, color: `${color}33` },
-							{ offset: 1, color: `${color}00` }
-						]
-					}
-				}
+				areaStyle: createAreaGradient(`${color}33`, `${color}00`)
 			}
 		]
 	};

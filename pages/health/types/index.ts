@@ -29,4 +29,3 @@ export type TsbReferenceItem = {
 	status: string;
 };
 
-export * from "./chart";

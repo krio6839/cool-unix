@@ -1,5 +1,6 @@
 export * from "./tailwind";
 export * from "./comm";
+export * from "./chart";
 export * from "./day";
 export * from "./device";
 export * from "./file";

@@ -18,7 +18,12 @@
 		<view class="p-4">
 			<!-- 图表区域 -->
 			<view style="width: 100%; height: 300px" class="relative">
-				<l-echart v-if="chartData.length > 0" ref="chart" @finished="initChart"></l-echart>
+				<Chart
+					v-if="chartData.length > 0"
+					:option-data="chartOption"
+					:height="300"
+					class="!mb-0"
+				></Chart>
 				<view v-else class="flex flex-col items-center justify-center h-full">
 					<cl-icon name="file-warning-line" :size="40" color="#666"></cl-icon>
 					<text class="text-gray-500 text-sm mt-2">当天暂无数据</text>
@@ -38,6 +43,7 @@
 
 <script setup lang="uts">
 import { ref, computed, watch } from "vue";
+import Chart from "@/components/chart.uvue";
 import { request, useStore, formatDate, parse } from "@/.cool";
 import type { TimeValuePair } from "@/.cool/types";
 
@@ -54,20 +60,9 @@ const props = defineProps({
 	}
 });
 
-
-// #ifdef MP
-// 引入小程序依赖包
-const echarts = require("../../../uni_modules/lime-echart/static/echarts.min.js");
-// #endif
-// #ifndef MP
-// 非小程序不需要引入
-const echarts = null;
-// #endif
-
 const show = defineModel<boolean>('show', {
 	default: false
 });
-const chart = ref<LEchartComponentPublicInstance | null>(null);
 const chartData = ref<TimeValuePair[]>([]);
 const isLoading = ref<boolean>(false);
 
@@ -75,26 +70,15 @@ const title = computed(() => {
 	return formatDate(props.date, "MM-DD");
 });
 
-async function initChart() {
-	if (chart.value == null) return;
-
-	const chartInstance = await chart.value.init(echarts);
+const chartOption = computed((): UTSJSONObject => {
 	const times = chartData.value.map((item) => item.time);
 	const values = chartData.value.map((item) => item.value);
 	const maxValue = values.length > 0 ? Math.max(...values) : 0;
-
-	chartInstance.setOption({
+	return {
 		backgroundColor: "transparent",
 		tooltip: {
 			trigger: "axis",
 			formatter: "{b}<br/>{c}%"
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
 		},
 		xAxis: {
 			type: "category",
@@ -112,16 +96,7 @@ async function initChart() {
 		yAxis: {
 			type: "value",
 			min: 0,
-			max: 100,
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
+			max: 100
 		},
 		series: [
 			{
@@ -151,8 +126,8 @@ async function initChart() {
 				}
 			}
 		]
-	});
-}
+	} as UTSJSONObject;
+});
 
 // 获取图表数据
 async function fetchChartData() {
@@ -170,7 +145,6 @@ async function fetchChartData() {
 			if (Array.isArray(data)) {
 				chartData.value = data.map((item) => (parse<TimeValuePair>(item)!));
 				console.log("解析后的数据:", chartData.value);
-					initChart();
 			}
 		} catch (err) {
 			console.error("获取图表数据失败:", err);

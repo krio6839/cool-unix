@@ -14,7 +14,7 @@
 		<scroll-view class="flex-1" style="flex: 1">
 			<view class="px-4">
 				<!-- 团队整体储能趋势图 -->
-				<Chart title="团队整体储能趋势图" :option="energyTrendOption" :height="200" />
+				<Chart title="团队整体储能趋势图" :option-data="energyTrendOption" :height="200" />
 
 				<!-- 统计数据 -->
 				<view class="flex flex-row justify-between my-4">
@@ -34,7 +34,7 @@
 				<Chart
 					class="mb-4"
 					title="小组对比"
-					:option="groupComparisonOption"
+					:option-data="groupComparisonOption"
 					:height="200"
 				/>
 
@@ -42,7 +42,7 @@
 				<Chart
 					class="mb-4"
 					title="组织疲劳风险地图"
-					:option="fatigueRiskOption"
+					:option-data="fatigueRiskOption"
 					:height="200"
 				/>
 			</view>
@@ -52,6 +52,7 @@
 
 <script lang="ts" setup>
 import { ref, computed } from "vue";
+import { createGrid } from "@/.cool";
 import Chart from "@/components/chart.uvue";
 import DatePicker from "./components/DatePicker.uvue";
 
@@ -59,13 +60,13 @@ import DatePicker from "./components/DatePicker.uvue";
 const selectedDay = ref(0);
 
 // 团队整体储能趋势图配置
-const energyTrendOption = computed(() => {
-	return JSON.stringify({
+const energyTrendOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
 		color: ["#76EEC6"],
 		title: {
 			show: false
 		},
-		grid: { left: 0, right: 0, top: 0, bottom: 0, containLabel: true },
+		grid: createGrid(0),
 		xAxis: {
 			type: "category",
 			data: ["00:00", "02:00", "04:00", "06:00", "08:00", "10:00", "12:00", "14:00"],
@@ -113,17 +114,18 @@ const energyTrendOption = computed(() => {
 				smooth: true
 			}
 		]
-	});
+	}
+	return option;
 });
 
 // 小组对比柱状图配置
-const groupComparisonOption = computed(() => {
-	return JSON.stringify({
+const groupComparisonOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
 		color: ["#CD853F"],
 		title: {
 			show: false
 		},
-		grid: { left: 0, right: 0, top: 0, bottom: 0, containLabel: true },
+		grid: createGrid(0),
 		xAxis: {
 			type: "category",
 			data: ["小组1", "小组2", "小组3", "小组4", "小组5", "小组6", "小组7", "小组8"],
@@ -150,17 +152,18 @@ const groupComparisonOption = computed(() => {
 				barWidth: "60%"
 			}
 		]
-	});
+	}
+	return option;
 });
 
 // 组织疲劳风险地图配置
-const fatigueRiskOption = computed(() => {
-	return JSON.stringify({
+const fatigueRiskOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
 		color: ["#FFD700", "#FFA500"],
 		title: {
 			show: false
 		},
-		grid: { left: 0, right: 0, top: 0, bottom: 0, containLabel: true },
+		grid: createGrid(0),
 		xAxis: {
 			type: "category",
 			data: ["00:00", "02:00", "04:00", "06:00", "08:00", "10:00", "12:00", "14:00"],
@@ -186,7 +189,8 @@ const fatigueRiskOption = computed(() => {
 				barWidth: "40%"
 			}
 		]
-	});
+	}
+	return option;
 });
 
 // 返回按钮事件

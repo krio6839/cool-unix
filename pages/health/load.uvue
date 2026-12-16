@@ -33,7 +33,7 @@
 			<Status :items="loadStatusItems"></Status>
 
 			<!-- 当日实时负荷趋势图 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'当日实时负荷'"
 				:showFooter="false"
 				:option-data="realtimeChartOption"
@@ -73,34 +73,37 @@
 
 			<!-- 负荷趋势图 -->
 			<Chart
-				class="mt-4"
+				class="mt-4 mb-6"
 				:title="'负荷趋势'"
 				:showTool="true"
+				:showFooter="true"
 				:option-data="loadZoneChartOption"
 				:height="200"
 				@days-change="onLoadTrendDaysChange"
 			></Chart>
 
 			<!-- 运动负荷趋势图 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'运动负荷'"
 				:showTool="true"
+				:showFooter="true"
 				:option-data="exerciseChartOption"
 				:height="200"
 				@days-change="onSportLoadDaysChange"
 			></Chart>
 
 			<!-- 睡眠压力趋势图 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'睡眠压力趋势图'"
 				:showTool="true"
+				:showFooter="true"
 				:option-data="sleepChartOption"
 				:height="200"
 				@days-change="onSleepPressureDaysChange"
 			></Chart>
 
 			<!-- 心率区间趋势图 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'心率区间趋势图'"
 				:showFooter="false"
 				:option-data="heartRateChartOption"
@@ -142,12 +145,12 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore } from "@/.cool";
+import { isMp, dayUts, useStore, createAreaGradient, getDaysFromOption, getDateAxisData, getDateValueData, createBarTooltip, createCategoryAxis, createGrid, createValueAxis } from "@/.cool";
 import type { HealthItem, TimeValuePair, DateValuePair, ZoneItem } from "@/.cool";
 import { ref, computed, watch } from "vue";
 import Header from "./components/header.uvue";
 import Status from "./components/status.uvue";
-import Chart from "./components/chart.uvue";
+import Chart from "@/components/chart.uvue";
 
 const { device, load } = useStore();
 const currentDate = ref<string>(dayUts().format("YYYY-MM-DD"));
@@ -157,18 +160,6 @@ const sleepPressureDays = ref<string>("7d");
 
 const defaultColors = ["#FF0040", "#00D9FF", "#0066FF", "#B700FF", "#FFE100", "#00FF80"];
 
-function getDaysFromOption(option: string): number {
-	if (option == "7d") {
-		return 7;
-	}
-	if (option == "14d") {
-		return 14;
-	}
-	if (option == "30d") {
-		return 30;
-	}
-	return 7;
-}
 
 async function fetchLoadStatus() {
 	await load.fetchStatus(device.boundDeviceId, currentDate.value);
@@ -198,30 +189,6 @@ async function fetchSleepPressure(days: string) {
 	await load.fetchSleepPressure(device.boundDeviceId, startDate, endDate);
 }
 
-function getDateRange(endDate: string, days: number): string[] {
-	const dates: string[] = [];
-	for (let i = days - 1; i >= 0; i--) {
-		dates.push(dayUts(endDate).subtract(i, "day").format("YYYY-MM-DD"));
-	}
-	return dates;
-}
-
-function getDateAxisData(endDate: string, days: number): string[] {
-	return getDateRange(endDate, days).map((date: string): string => date.slice(5));
-}
-
-function getDateValueData(
-	chartData: DateValuePair[],
-	endDate: string,
-	days: number
-): (number | null)[] {
-	return getDateRange(endDate, days).map((date: string): number | null => {
-		const item = chartData.find((chartItem: DateValuePair): boolean => {
-			return chartItem.date == date;
-		});
-		return item?.value ?? null;
-	});
-}
 
 function onLoadTrendDaysChange(days: string) {
 	loadTrendDays.value = days;
@@ -302,37 +269,10 @@ const realtimeChartOption = computed((): UTSJSONObject => {
 	const valueData = chartData.map((item: TimeValuePair) => item.value);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: timeData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: { show: false },
-			axisLabel: { show: false },
-			splitLine: { show: false }
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(timeData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "负荷",
@@ -344,25 +284,7 @@ const realtimeChartOption = computed((): UTSJSONObject => {
 					color: "#D2FF5C",
 					width: 2
 				},
-				areaStyle: {
-					color: {
-						type: "linear",
-						x: 0,
-						y: 0,
-						x2: 0,
-						y2: 1,
-						colorStops: [
-							{
-								offset: 0,
-								color: "rgba(210, 255, 92, 0.3)"
-							},
-							{
-								offset: 1,
-								color: "rgba(210, 255, 92, 0.1)"
-							}
-						]
-					}
-				}
+				areaStyle: createAreaGradient("rgba(210, 255, 92, 0.3)", "rgba(210, 255, 92, 0.1)")
 			}
 		]
 	};
@@ -377,37 +299,10 @@ const loadZoneChartOption = computed((): UTSJSONObject => {
 	const valueData = getDateValueData(chartData, currentDate.value, days);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: dateData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: { show: false },
-			axisLabel: { show: false },
-			splitLine: { show: false }
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(dateData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "负荷",
@@ -446,45 +341,10 @@ const exerciseChartOption = computed((): UTSJSONObject => {
 	const valueData = getDateValueData(chartData, currentDate.value, days);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			axisPointer: {
-				type: "shadow"
-			},
-			backgroundColor: "rgba(0, 0, 0, 0.8)",
-			borderColor: "#FFD700",
-			borderWidth: 1,
-			textStyle: {
-				color: "#fff",
-				fontSize: 12
-			},
-			padding: 10
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: dateData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: { show: false },
-			axisLabel: { show: false },
-			splitLine: { show: false }
-		},
+		tooltip: createBarTooltip(),
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(dateData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "运动负荷",
@@ -524,45 +384,10 @@ const sleepChartOption = computed((): UTSJSONObject => {
 	const valueData = getDateValueData(chartData, currentDate.value, days);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			axisPointer: {
-				type: "shadow"
-			},
-			backgroundColor: "rgba(0, 0, 0, 0.8)",
-			borderColor: "#FFD700",
-			borderWidth: 1,
-			textStyle: {
-				color: "#fff",
-				fontSize: 12
-			},
-			padding: 10
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: dateData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: { show: false },
-			axisLabel: { show: false },
-			splitLine: { show: false }
-		},
+		tooltip: createBarTooltip(),
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(dateData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "睡眠压力",
@@ -601,45 +426,10 @@ const heartRateChartOption = computed((): UTSJSONObject => {
 	const valueData = chartData.map((item: TimeValuePair) => item.value);
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			axisPointer: {
-				type: "shadow"
-			},
-			backgroundColor: "rgba(0, 0, 0, 0.8)",
-			borderColor: "#FFD700",
-			borderWidth: 1,
-			textStyle: {
-				color: "#fff",
-				fontSize: 12
-			},
-			padding: 10
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: timeData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: { show: false },
-			axisLabel: { show: false },
-			splitLine: { show: false }
-		},
+		tooltip: createBarTooltip(),
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(timeData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "心率",

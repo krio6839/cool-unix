@@ -65,7 +65,12 @@
 			</view>
 
 			<!-- 趋势图表 -->
-			<Chart :option="chartOption" :height="200" :showFooter="false"></Chart>
+			<Chart class="mb-6"
+				:option-data="chartOption"
+				:height="200"
+				:showFooter="false"
+				:loading="metricsLoading"
+			></Chart>
 
 			<!-- 时间范围选择 -->
 			<cl-tabs
@@ -96,13 +101,13 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore, getDateRange } from "@/.cool";
+import { isMp, dayUts, useStore, getDateRange, createAreaGradient, createGrid, getDaysFromOption, createCategoryAxis, createValueAxis } from "@/.cool";
 import { metrics } from "@/.cool/store/metrics";
 import { ref, computed, onMounted, watch } from "vue";
 import type { MetricItem } from "./types";
 import type { ClTabsItem } from "@/uni_modules/cool-ui";
 // @ts-ignore
-import Chart from "./components/chart.uvue";
+import Chart from "@/components/chart.uvue";
 
 const { device } = useStore();
 
@@ -161,22 +166,11 @@ const currentData = computed(() => {
 });
 const normalRange = computed(() => metrics.normalRange.value);
 const updateTime = computed(() => metrics.updateTime.value);
+const metricsLoading = computed(() => metrics.loading.value);
 const analysisText = computed(() => metrics.analysisText.value);
 const trendDates = computed(() => metrics.trendDates.value ?? []);
 const trendValues = computed(() => metrics.trendValues.value ?? []);
 
-function getDaysFromOption(option: string): number {
-	if (option == "7d") {
-		return 7;
-	}
-	if (option == "30d") {
-		return 30;
-	}
-	if (option == "60d") {
-		return 60;
-	}
-	return 7;
-}
 
 async function fetchMetricsData() {
 	const deviceId = device.boundDeviceId;
@@ -193,48 +187,15 @@ async function fetchMetricsData() {
 	}
 }
 
-const chartOption = computed(() => {
+const chartOption = computed((): UTSJSONObject => {
 	let option: UTSJSONObject = {
 		title: {
 			show: false
 		},
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 30,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: trendDates.value,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(),
+		xAxis: createCategoryAxis(trendDates.value),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "当前值",
@@ -246,29 +207,11 @@ const chartOption = computed(() => {
 				lineStyle: {
 					width: 2
 				},
-				areaStyle: {
-					color: {
-						type: "linear",
-						x: 0,
-						y: 0,
-						x2: 0,
-						y2: 1,
-						colorStops: [
-							{
-								offset: 0,
-								color: "rgba(210, 255, 92, 0.3)"
-							},
-							{
-								offset: 1,
-								color: "rgba(210, 255, 92, 0)"
-							}
-						]
-					}
-				}
+				areaStyle: createAreaGradient("rgba(210, 255, 92, 0.3)", "rgba(210, 255, 92, 0)")
 			}
 		]
 	};
-	return JSON.stringify(option);
+	return option;
 });
 
 function selectMetric(value: string) {

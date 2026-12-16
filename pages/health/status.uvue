@@ -33,14 +33,14 @@
 			<Status :items="healthItems"></Status>
 
 			<!-- 当日HRV变化趋势图 -->
-			<Chart
+			<Chart class="mb-6"
 				:title="'当日HRV变化'"
 				:option-data="hrvChartOption"
 				:height="200"
 				:show-footer="false"
 			></Chart>
 
-			<Chart
+			<Chart class="mb-6"
 				:title="'训练准备度'"
 				:option-data="readinessChartOption"
 				:height="200"
@@ -53,12 +53,12 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore } from "@/.cool";
+import { isMp, dayUts, useStore, getDaysFromOption, createCategoryAxis, createGrid, createValueAxis } from "@/.cool";
 import type { TrendType, TimeValuePair, DateValuePair, HealthItem } from "@/.cool";
 import { ref, computed, onMounted, watch } from "vue";
 import Header from "./components/header.uvue";
 import Status from "./components/status.uvue";
-import Chart from "./components/chart.uvue";
+import Chart from "@/components/chart.uvue";
 
 const { device, status } = useStore();
 const selectedDate = ref<string>(dayUts().format("YYYY-MM-DD"));
@@ -68,18 +68,6 @@ async function fetchStatusData() {
 	await status.fetchStatus(device.boundDeviceId, selectedDate.value);
 }
 
-function getDaysFromOption(option: string): number {
-	if (option == "7d") {
-		return 7;
-	}
-	if (option == "14d") {
-		return 14;
-	}
-	if (option == "30d") {
-		return 30;
-	}
-	return 7;
-}
 
 async function fetchReadinessData(days: string) {
 	const endDate = selectedDate.value;
@@ -158,18 +146,7 @@ const hrvChartOption = computed((): UTSJSONObject => {
 			bottom: 25,
 			containLabel: true
 		},
-		xAxis: {
-			type: "category",
-			data: timeData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
+		xAxis: createCategoryAxis(timeData),
 		yAxis: {
 			type: "value",
 			position: "right",
@@ -288,43 +265,10 @@ const readinessChartOption = computed((): UTSJSONObject => {
 	});
 
 	let option: UTSJSONObject = {
-		tooltip: {
-			trigger: "axis",
-			textStyle: {
-				color: "#fff"
-			}
-		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
-		xAxis: {
-			type: "category",
-			data: dateData,
-			axisLabel: {
-				color: "rgba(255,255,255,0.6)"
-			},
-			axisLine: {
-				lineStyle: {
-					color: "rgba(255,255,255,0.2)"
-				}
-			}
-		},
-		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
-		},
+		tooltip: { trigger: "axis" },
+		grid: createGrid(0),
+		xAxis: createCategoryAxis(dateData),
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "准备度",

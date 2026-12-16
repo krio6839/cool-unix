@@ -59,7 +59,7 @@
 
 				<!-- 心率曲线 -->
 				<view class="w-full h-32 mt-4">
-					<chart :option="heartRateChartOption" :height="128"></chart>
+					<chart :option-data="heartRateChartOption" :height="128"></chart>
 				</view>
 			</view>
 		</view>
@@ -67,7 +67,7 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, onMounted } from "vue";
+import { ref, computed, onMounted } from "vue";
 import { router } from "@/.cool";
 import Chart from "@/components/chart.uvue";
 
@@ -86,8 +86,8 @@ const totalDuration = ref("42分钟");
 const estimatedLoad = ref(28);
 
 // 心率曲线配置
-const heartRateChartOption = ref(
-	JSON.stringify({
+const heartRateChartOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
 		grid: {
 			left: "3%",
 			right: "3%",
@@ -138,8 +138,9 @@ const heartRateChartOption = ref(
 				}
 			}
 		]
-	})
-);
+	}
+	return option;
+});
 
 const onBack = () => {
 	uni.navigateBack();

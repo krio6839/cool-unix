@@ -43,18 +43,18 @@
 		</view>
 
 		<template v-if="activeMetric === 'duration'">
-			<Chart
+			<Chart class="mb-6"
 				:height="200"
-				:option="sleepDurationChartOption"
+				:option-data="sleepDurationChartOption"
 				:show-tool="false"
 				:show-footer="true"
 			></Chart>
 		</template>
 
 		<template v-if="activeMetric === 'regularity'">
-			<Chart
+			<Chart class="mb-6"
 				:height="200"
-				:option="sleepRegularityChartOption"
+				:option-data="sleepRegularityChartOption"
 				:show-tool="false"
 				:show-footer="false"
 			></Chart>
@@ -83,9 +83,9 @@
 
 <script lang="ts" setup>
 import { ref, computed, watch } from "vue";
-import Chart from "./chart.uvue";
+import Chart from "@/components/chart.uvue";
 import type { ClTabsItem } from "@/uni_modules/cool-ui";
-import { dayUts, useStore } from "@/.cool";
+import { dayUts, useStore, createGrid, getDaysFromOption, createValueAxis } from "@/.cool";
 
 const { device, sleep } = useStore();
 
@@ -136,18 +136,6 @@ function selectMetric(value: MetricType) {
 	activeMetric.value = value;
 }
 
-function getDaysFromOption(option: string): number {
-	if (option == "7d") {
-		return 7;
-	}
-	if (option == "14d") {
-		return 14;
-	}
-	if (option == "30d") {
-		return 30;
-	}
-	return 7;
-}
 
 const weekDayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -182,7 +170,7 @@ const trendWeekdays = computed((): string[] => {
 	return trendDates.value.map((date) => getWeekdayLabel(date));
 });
 
-const sleepDurationChartOption = computed(() => {
+const sleepDurationChartOption = computed((): UTSJSONObject => {
 	const data = sleep.sleepTrendData.value;
 	const dataByDate = new Map<string, number>();
 	data.forEach((item) => {
@@ -199,7 +187,7 @@ const sleepDurationChartOption = computed(() => {
 		return parseFloat(average.toFixed(2));
 	});
 
-	return JSON.stringify({
+	const option: UTSJSONObject = {
 		title: { show: false },
 		tooltip: {
 			trigger: "axis",
@@ -209,13 +197,7 @@ const sleepDurationChartOption = computed(() => {
 			},
 			renderMode: "richText"
 		},
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 30,
-			containLabel: true
-		},
+		grid: createGrid(),
 		xAxis: {
 			type: "category",
 			data: xAxisData,
@@ -228,18 +210,7 @@ const sleepDurationChartOption = computed(() => {
 				color: "rgba(255, 255, 255, 0.6)"
 			}
 		},
-		yAxis: {
-			type: "value",
-			axisLine: {
-				show: false
-			},
-			axisLabel: {
-				show: false
-			},
-			splitLine: {
-				show: false
-			}
-		},
+		yAxis: createValueAxis(),
 		series: [
 			{
 				name: "睡眠时长",
@@ -299,7 +270,8 @@ const sleepDurationChartOption = computed(() => {
 				color: "rgba(255, 255, 255, 0.6)"
 			}
 		}
-	});
+	};
+	return option;
 });
 
 function timeToMinutesFrom24(time: string): number {
@@ -328,7 +300,7 @@ function getWakeMinutesAfterBedtime(bedtime: string, wakeTime: string): number {
 	return wakeMinutes;
 }
 
-const sleepRegularityChartOption = computed(() => {
+const sleepRegularityChartOption = computed((): UTSJSONObject => {
 	const mode = sleep.sleepModeData.value;
 	const bedtimes = mode?.bedtimes ?? [];
 	const wakeTimes = mode?.wakeTimes ?? [];
@@ -385,7 +357,7 @@ const sleepRegularityChartOption = computed(() => {
 		return Math.max(max, getWakeMinutesAfterBedtime(bedtime, wakeTime));
 	}, avgWakeTimeMinutes);
 
-	return JSON.stringify({
+	const option: UTSJSONObject = {
 		title: { show: false },
 		tooltip: {
 			show: false
@@ -484,7 +456,8 @@ const sleepRegularityChartOption = computed(() => {
 				color: "rgba(255, 255, 255, 0.6)"
 			}
 		}
-	});
+	};
+	return option;
 });
 
 async function fetchSleepTrend(days: string) {

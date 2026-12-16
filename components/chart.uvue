@@ -1,46 +1,292 @@
 <template>
 	<view class="w-full">
-		<!-- 标题 -->
-		<cl-text v-if="title" :size="16" color="white" :pt="{ className: 'font-bold mb-3' }">
-			{{ title }}
-		</cl-text>
+		<view class="flex flex-row justify-between items-center">
+			<cl-text v-if="title" :size="16" color="white" :pt="{ className: 'font-bold mb-3' }">
+				{{ title }}
+			</cl-text>
+			<slot v-if="showTool" name="tool">
+				<cl-tabs
+					v-model="selectedDays"
+					:list="timeRanges"
+					fill
+					showSlider
+					:height="32"
+					:pt="{
+						className: 'w-1/2 min-w-40 !bg-[#1C1C1E] !rounded-full',
+						text: { className: 'text-xs' },
+						slider: { className: '!bg-[#49494B] !rounded-full' }
+					}"
+					@change="selectDays"
+				></cl-tabs>
+			</slot>
+		</view>
 
-		<!-- 图表区域 -->
-		<view :style="{ width: '100%', height: (height ?? 0) + 'px' }">
+		<view class="w-full relative" :style="{ height: (height ?? 0) + 'px' }">
 			<l-echart ref="chartRef" @finished="initChart"></l-echart>
+			<view
+				v-if="loading || !hasData"
+				class="absolute flex flex-row items-center justify-center"
+				:style="{ left: '0', top: '0', right: '0', bottom: '0' }"
+			>
+				<cl-text :size="12" color="rgba(255,255,255,0.4)">{{
+					loading ? "加载中..." : emptyText
+				}}</cl-text>
+			</view>
+		</view>
+
+		<view v-if="showFooter" class="flex flex-row justify-between mt-3 px-1">
+			<view class="flex flex-col items-center flex-1">
+				<cl-text :size="14" color="rgba(255,255,255,0.6)">平均</cl-text>
+				<cl-text :size="20" color="white" :pt="{ className: 'font-bold opacity-70' }">
+					{{ statsAverageText }}
+				</cl-text>
+			</view>
+			<view class="flex flex-col items-center flex-1">
+				<cl-text :size="14" color="rgba(255,255,255,0.6)">最高</cl-text>
+				<cl-text :size="20" color="white" :pt="{ className: 'font-bold opacity-70' }">
+					{{ statsMaxText }}
+				</cl-text>
+				<cl-text
+					:size="12"
+					color="rgba(255,255,255,0.4)"
+					v-if="isValidIndex(statsMaxIndex)"
+				>
+					{{ xAxisData[statsMaxIndex] }}
+				</cl-text>
+			</view>
+			<view class="flex flex-col items-center flex-1">
+				<cl-text :size="14" color="rgba(255,255,255,0.6)">最低</cl-text>
+				<cl-text :size="20" color="white" :pt="{ className: 'font-bold opacity-70' }">
+					{{ statsMinText }}
+				</cl-text>
+				<cl-text
+					:size="12"
+					color="rgba(255,255,255,0.4)"
+					v-if="isValidIndex(statsMinIndex)"
+				>
+					{{ xAxisData[statsMinIndex] }}
+				</cl-text>
+			</view>
 		</view>
 	</view>
 </template>
 
 <script lang="ts" setup>
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
+import { assign, enhanceChartOption } from "@/.cool";
+import type { ClTabsItem } from "@/uni_modules/cool-ui";
 
-// 图表组件属性类型
 type ChartProps = {
 	title?: string;
-	option: string;
+	optionData?: UTSJSONObject;
+	tooltip?: UTSJSONObject;
+	tooltipFormatter?: string;
 	height?: number;
+	showFooter?: boolean;
+	showTool?: boolean;
+	zoomable?: boolean;
+	loading?: boolean;
+	emptyText?: string;
+	ranges?: ClTabsItem[];
 };
 
-const props = withDefaults(defineProps<ChartProps>(), {});
+const props = withDefaults(defineProps<ChartProps>(), {
+	showFooter: false,
+	showTool: false,
+	zoomable: true,
+	loading: false,
+	emptyText: "暂无数据"
+});
+
+const emit = defineEmits(["days-change"]);
+
+// 时间范围选项
+const defaultTimeRanges: ClTabsItem[] = [
+	{ label: "7天", value: "7d" },
+	{ label: "14天", value: "14d" },
+	{ label: "30天", value: "30d" }
+];
+
+const timeRanges = computed((): ClTabsItem[] => {
+	return props.ranges ?? defaultTimeRanges;
+});
+
+// 选中的天数
+const selectedDays = ref<string>("7d");
+
+// 选择天数
+function selectDays(value: string) {
+	selectedDays.value = value;
+	emit("days-change", value);
+}
 
 //@ts-ignore
 const chartRef = ref<LEchartComponentPublicInstance | null>(null);
+const chartReady = ref<boolean>(false);
 
 const echarts = null;
 
+const hasData = computed((): boolean => {
+	const opt = props.optionData;
+	if (opt == null) {
+		return false;
+	}
+	const seriesArr = opt["series"] as UTSJSONObject[] | null;
+	if (seriesArr == null) {
+		return false;
+	}
+	for (let i = 0; i < seriesArr.length; i++) {
+		const data = seriesArr[i]["data"] as any[] | null;
+		if (data != null && data.length > 0) {
+			return true;
+		}
+	}
+	return false;
+});
+
 const optionObj = computed((): UTSJSONObject => {
-	if (props.option == null || props.option === "") {
+	const optionData = props.optionData;
+	if (optionData == null) {
 		return {} as UTSJSONObject;
 	}
-	return JSON.parse(props.option) as UTSJSONObject;
+	let option: UTSJSONObject = optionData;
+
+	const tooltip = props.tooltip;
+	const tooltipFormatter = props.tooltipFormatter;
+	if (tooltip != null || (tooltipFormatter != null && tooltipFormatter !== "")) {
+		const baseTooltip = (option["tooltip"] as UTSJSONObject | null) ?? ({} as UTSJSONObject);
+		const mergedTooltip: UTSJSONObject = assign({} as UTSJSONObject, baseTooltip);
+		if (tooltip != null) {
+			assign(mergedTooltip, tooltip);
+		}
+		if (tooltipFormatter != null && tooltipFormatter !== "") {
+			mergedTooltip["formatter"] = tooltipFormatter;
+		}
+		option = assign({} as UTSJSONObject, option);
+		option["tooltip"] = mergedTooltip;
+	}
+
+	return enhanceChartOption(option, props.zoomable);
 });
+
+const xAxisData = computed((): string[] => {
+	const opt = optionObj.value;
+	const xAxis = opt["xAxis"] as UTSJSONObject | null;
+	if (xAxis != null) {
+		const data = xAxis["data"] as string[] | null;
+		if (data != null) return data;
+	}
+	return [];
+});
+
+const primarySeriesData = computed((): any[] => {
+	const opt = optionObj.value;
+	const seriesArr = opt["series"] as UTSJSONObject[] | null;
+	if (seriesArr == null || seriesArr.length == 0) {
+		return [] as any[];
+	}
+	const series = seriesArr[0];
+	const rawData = series["data"] as any[] | null;
+	return rawData != null ? rawData : ([] as any[]);
+});
+
+function getNumberValue(item: any | null): number | null {
+	if (typeof item == "number" && !isNaN(item)) {
+		return item as number;
+	}
+	if (item != null && typeof item == "object") {
+		const obj = item as UTSJSONObject;
+		const value = obj["value"];
+		if (typeof value == "number" && !isNaN(value)) {
+			return value as number;
+		}
+	}
+	return null;
+}
+
+const statsAverageText = computed((): string => {
+	const data = primarySeriesData.value;
+	let sum = 0;
+	let count = 0;
+
+	data.forEach((item: any) => {
+		const value = getNumberValue(item);
+		if (value != null) {
+			sum += value;
+			count++;
+		}
+	});
+
+	if (count == 0) return "--";
+	return (sum / count).toFixed(0);
+});
+
+const statsMaxIndex = computed((): number => {
+	const data = primarySeriesData.value;
+	let max = 0;
+	let maxIndex = -1;
+
+	data.forEach((item: any, index: number) => {
+		const value = getNumberValue(item);
+		if (value != null && (maxIndex < 0 || value > max)) {
+			max = value;
+			maxIndex = index;
+		}
+	});
+
+	return maxIndex;
+});
+
+const statsMinIndex = computed((): number => {
+	const data = primarySeriesData.value;
+	let min = 0;
+	let minIndex = -1;
+
+	data.forEach((item: any, index: number) => {
+		const value = getNumberValue(item);
+		if (value != null && (minIndex < 0 || value < min)) {
+			min = value;
+			minIndex = index;
+		}
+	});
+
+	return minIndex;
+});
+
+const statsMaxText = computed((): string => {
+	if (statsMaxIndex.value < 0) return "--";
+	const value = getNumberValue(primarySeriesData.value[statsMaxIndex.value]);
+	return value == null ? "--" : value.toFixed(0);
+});
+
+const statsMinText = computed((): string => {
+	if (statsMinIndex.value < 0) return "--";
+	const value = getNumberValue(primarySeriesData.value[statsMinIndex.value]);
+	return value == null ? "--" : value.toFixed(0);
+});
+
+function isValidIndex(index: number | null): boolean {
+	return (
+		index != null && xAxisData.value.length > 0 && index >= 0 && index < xAxisData.value.length
+	);
+}
 
 async function initChart() {
 	if (chartRef.value == null) return;
+	if (chartReady.value == true) return;
 	const chart = await chartRef.value!.init(echarts);
+	chartReady.value = true;
 	chart.setOption(optionObj.value);
 }
+
+function updateChart() {
+	if (chartRef.value == null || !chartReady.value) return;
+	chartRef.value?.setOption(optionObj.value);
+}
+
+watch(optionObj, () => {
+	updateChart();
+});
 </script>
 
 <style lang="scss" scoped></style>

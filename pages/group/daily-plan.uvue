@@ -96,7 +96,7 @@
 					<view class="bg-gradient rounded-2xl p-4 h-full">
 						<text class="text-gray-400 text-sm mb-3">储能曲线</text>
 						<text class="text-white text-2xl font-bold mb-3">{{ energyScore }}</text>
-						<chart :option="energyChartOption" :height="96"></chart>
+						<chart :option-data="energyChartOption" :height="96"></chart>
 					</view>
 				</cl-col>
 
@@ -105,7 +105,7 @@
 					<view class="bg-gradient rounded-2xl p-4 h-full">
 						<text class="text-gray-400 text-sm mb-3">HRV</text>
 						<text class="text-white text-lg font-bold mb-3">{{ hrvStatus }}</text>
-						<chart :option="hrvChartOption" :height="96"></chart>
+						<chart :option-data="hrvChartOption" :height="96"></chart>
 					</view>
 				</cl-col>
 
@@ -128,7 +128,7 @@
 					<view class="bg-gradient rounded-2xl p-4 h-full">
 						<text class="text-gray-400 text-sm mb-3">负荷趋势</text>
 						<text class="text-white text-sm mb-3">{{ loadTrend }}</text>
-						<chart :option="loadChartOption" :height="96"></chart>
+						<chart :option-data="loadChartOption" :height="96"></chart>
 					</view>
 				</cl-col>
 			</cl-row>
@@ -168,7 +168,8 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, onMounted } from "vue";
+import { ref, computed, onMounted } from "vue";
+import { createGrid } from "@/.cool";
 import { useUi } from "@/uni_modules/cool-ui";
 import Chart from "@/components/chart.uvue";
 
@@ -195,15 +196,9 @@ const sleepDuration = ref("8.2h · 深度睡眠1.8h");
 const loadTrend = ref("适中");
 
 // 图表配置
-const energyChartOption = ref(
-	JSON.stringify({
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
+const energyChartOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
+		grid: createGrid(0),
 
 		xAxis: {
 			type: "category",
@@ -228,18 +223,13 @@ const energyChartOption = ref(
 				showSymbol: false
 			}
 		]
-	})
-);
+	}
+	return option;
+});
 
-const hrvChartOption = ref(
-	JSON.stringify({
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
+const hrvChartOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
+		grid: createGrid(0),
 
 		xAxis: {
 			type: "category",
@@ -262,18 +252,13 @@ const hrvChartOption = ref(
 				barWidth: "40%"
 			}
 		]
-	})
-);
+	}
+	return option;
+});
 
-const loadChartOption = ref(
-	JSON.stringify({
-		grid: {
-			left: 0,
-			right: 0,
-			top: 0,
-			bottom: 0,
-			containLabel: true
-		},
+const loadChartOption = computed((): UTSJSONObject => {
+	const option: UTSJSONObject = {
+		grid: createGrid(0),
 
 		xAxis: {
 			type: "category",
@@ -298,8 +283,9 @@ const loadChartOption = ref(
 				showSymbol: false
 			}
 		]
-	})
-);
+	}
+	return option;
+});
 
 const onBack = () => {
 	uni.navigateBack();
