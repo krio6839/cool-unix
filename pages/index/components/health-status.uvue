@@ -108,13 +108,6 @@ const healthItems = computed(() => {
 			item1.trend = "down";
 		}
 
-		const lastSleep = last.sleep ?? data.value.sleep ?? 0;
-		if (data.value.sleep > lastSleep) {
-			item2.trend = "up";
-		} else if (data.value.sleep < lastSleep) {
-			item2.trend = "down";
-		}
-
 		const lastLoad = last.load ?? data.value.load ?? 0;
 		if (data.value.load > lastLoad) {
 			item3.trend = "up";
