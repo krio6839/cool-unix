@@ -280,6 +280,9 @@ function timeToMinutesFrom24(time: string): number {
 	}
 
 	const parts = time.split(":");
+	if (parts.length < 2) {
+		return 0;
+	}
 	const hours = parseInt(parts[0]);
 	const minutes = parseInt(parts[1]);
 	const min = (hours - 12) * 60 + minutes;

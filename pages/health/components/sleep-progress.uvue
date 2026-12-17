@@ -45,7 +45,7 @@
 							class="ml-1"
 						></cl-icon>
 					</view>
-					<cl-text :size="16" color="white" class="mt-1">{{ selectedTime }}</cl-text>
+					<cl-text :size="16" color="white" class="mt-1">{{ selectedTimeText }}</cl-text>
 				</view>
 			</view>
 
@@ -62,10 +62,10 @@
 					}"
 				></view>
 			</view>
-			<view class="flex flex-row justify-between text-xs text-surface-400">
-				<cl-text>12:00</cl-text>
-				<cl-text>0:00</cl-text>
-				<cl-text>12:00</cl-text>
+			<view class="flex flex-row justify-between">
+				<cl-text :size="12" color="rgba(255,255,255,0.5)">12:00</cl-text>
+				<cl-text :size="12" color="rgba(255,255,255,0.5)">0:00</cl-text>
+				<cl-text :size="12" color="rgba(255,255,255,0.5)">12:00</cl-text>
 			</view>
 		</view>
 
@@ -121,13 +121,18 @@ import { useStore, isEmpty, isNumber } from "@/.cool";
 const { sleep } = useStore();
 
 const selectTimeRef = ref<ClSelectTimeComponentPublicInstance | null>(null);
-const selectedTime = ref<string>("07:30");
+// cl-select-time 内部按 "HH:mm:ss" 三段拆分显示，传满三段避免其解构越界。
+const selectedTime = ref<string>("07:30:00");
+const selectedTimeText = computed(() => selectedTime.value.slice(0, 5));
 
 function parseTimeToMinutes(timeStr: string): number {
 	if (isEmpty(timeStr)) {
 		return NaN;
 	}
 	const parts = timeStr.split(":");
+	if (parts.length < 2) {
+		return NaN;
+	}
 	const hours = parseInt(parts[0], 10);
 	const minutes = parseInt(parts[1], 10);
 	return hours * 60 + minutes;
@@ -163,6 +168,9 @@ function parseSuggestedSleepTime(timeStr: string): number {
 		return NaN;
 	}
 	const parts = timeStr.split(":");
+	if (parts.length < 2) {
+		return NaN;
+	}
 	const hours = parseInt(parts[0], 10);
 	const minutes = parseInt(parts[1], 10);
 	return hours * 60 + minutes;
@@ -252,8 +260,10 @@ function handleWakeUpTimeClick() {
 }
 
 function handleTimeChange(value: string) {
-	selectedTime.value = value.slice(0, 5);
-	emit("timeChange", value);
+	const parts = value.split(":");
+	selectedTime.value =
+		parts.length >= 3 ? value : parts.length == 2 ? `${value}:00` : "07:30:00";
+	emit("timeChange", selectedTime.value.slice(0, 5));
 }
 </script>
 

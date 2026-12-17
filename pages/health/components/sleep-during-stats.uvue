@@ -28,15 +28,15 @@
 		</view>
 
 		<view class="flex flex-row justify-between mt-1 px-1">
-			<view class="flex-1 text-center">
+			<view class="flex-1 flex flex-col items-center">
 				<cl-text :size="13" color="rgba(255,255,255,0.6)">{{ maxLabel }}</cl-text>
 				<cl-text :size="16" color="white">{{ currentData.max }}</cl-text>
 			</view>
-			<view class="flex-1 text-center">
+			<view class="flex-1 flex flex-col items-center">
 				<cl-text :size="13" color="rgba(255,255,255,0.6)">{{ minLabel }}</cl-text>
 				<cl-text :size="16" color="white">{{ currentData.min }}</cl-text>
 			</view>
-			<view class="flex-1 text-center">
+			<view class="flex-1 flex flex-col items-center">
 				<cl-text :size="13" color="rgba(255,255,255,0.6)">{{ avgLabel }}</cl-text>
 				<cl-text :size="16" color="white">{{ currentData.average }}</cl-text>
 			</view>

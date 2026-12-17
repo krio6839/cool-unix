@@ -1,0 +1,229 @@
+<template>
+	<view class="mb-4">
+		<view class="autonomic-card">
+			<!-- 标题 -->
+			<view class="flex flex-row items-center justify-between mb-4">
+				<cl-text :size="16" color="white" :pt="{ className: 'font-bold' }">
+					夜间自主神经状态
+				</cl-text>
+				<view class="mock-badge">
+					<cl-text :size="10" color="rgba(255,255,255,0.5)">模拟数据</cl-text>
+				</view>
+			</view>
+
+			<!-- 选中时段信息 -->
+			<view class="flex flex-row items-center justify-between mb-3 px-1">
+				<view class="flex flex-col">
+					<cl-text :size="12" color="rgba(255,255,255,0.5)">
+						{{ selectedSegment.start }} - {{ selectedSegment.end }}
+					</cl-text>
+					<view class="flex flex-row items-center mt-1">
+						<view
+							class="w-2 h-2 rounded-full mr-2"
+							:style="{ backgroundColor: stateColor(selectedSegment.state) }"
+						></view>
+						<cl-text :size="14" color="white" :pt="{ className: 'font-bold' }">
+							{{ selectedSegment.label }}
+						</cl-text>
+					</view>
+				</view>
+				<view class="duration-pill">
+					<cl-text :size="13" color="white" :pt="{ className: 'font-bold' }">
+						{{ formatDuration(selectedSegment.duration) }}
+					</cl-text>
+				</view>
+			</view>
+
+			<!-- 时间轴色带：23:00 - 07:00，按各段时长占比分配宽度，点击切换选中段 -->
+			<view class="timeline-track flex flex-row w-full">
+				<view
+					v-for="(item, index) in segments"
+					:key="item.id"
+					class="h-full"
+					:style="{
+						width: segmentWidth(item, totalMinutes),
+						backgroundColor: stateColor(item.state),
+						borderWidth: selectedIndex == index ? '2px' : '0px',
+						borderColor: '#FFFFFF',
+						borderStyle: 'solid',
+						opacity: selectedIndex == index ? 1 : 0.5
+					}"
+					@tap="selectSegment(index)"
+				></view>
+			</view>
+
+			<!-- 时间刻度 -->
+			<view class="flex flex-row items-center justify-between mt-2 px-0.5">
+				<cl-text
+					v-for="(tick, index) in timeTicks"
+					:key="index"
+					:size="11"
+					color="rgba(255,255,255,0.4)"
+				>
+					{{ tick }}
+				</cl-text>
+			</view>
+
+			<!-- 三类状态时长汇总 -->
+			<view class="summary-row flex flex-row items-center mt-4">
+				<view
+					v-for="(item, index) in summaryItems"
+					:key="item.state"
+					class="flex flex-row items-center flex-1"
+				>
+					<view
+						class="w-2 h-2 rounded-full mr-2"
+						:style="{ backgroundColor: item.color }"
+					></view>
+					<view class="flex flex-col">
+						<cl-text :size="11" color="rgba(255,255,255,0.5)">{{ item.label }}</cl-text>
+						<cl-text :size="13" color="white" :pt="{ className: 'font-bold mt-0.5' }">
+							{{ item.durationText }}
+						</cl-text>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script lang="ts" setup>
+import { ref, computed } from "vue";
+
+type AutonomicState = "parasympathetic" | "sympathetic" | "transition";
+
+type AutonomicSegment = {
+	id: number;
+	start: string;
+	end: string;
+	state: AutonomicState;
+	label: string;
+	duration: number; // 分钟
+};
+
+type SummaryItem = {
+	state: AutonomicState;
+	label: string;
+	color: string;
+	durationText: string;
+};
+
+// 模拟数据：23:00 - 07:00 共 480 分钟，待后端提供夜间自主神经接口后替换为接口数据。
+const segments: AutonomicSegment[] = [
+	{ id: 1, start: "23:00", end: "23:20", state: "transition", label: "转换阶段", duration: 20 },
+	{ id: 2, start: "23:20", end: "03:10", state: "parasympathetic", label: "副交感神经主导", duration: 230 },
+	{ id: 3, start: "03:10", end: "04:00", state: "sympathetic", label: "交感神经主导", duration: 50 },
+	{ id: 4, start: "04:00", end: "05:50", state: "parasympathetic", label: "副交感神经主导", duration: 110 },
+	{ id: 5, start: "05:50", end: "07:00", state: "sympathetic", label: "交感神经主导", duration: 70 }
+];
+
+const timeTicks: string[] = ["23:00", "01:00", "03:00", "05:00", "07:00"];
+
+// 默认选中 03:10 - 04:00 交感神经主导段，与设计稿一致。
+const selectedIndex = ref<number>(2);
+
+function stateColor(state: AutonomicState): string {
+	if (state == "parasympathetic") {
+		return "#3B82F6";
+	}
+	if (state == "sympathetic") {
+		return "#FE8C04";
+	}
+	return "#6B7280";
+}
+
+function formatDuration(minutes: number): string {
+	const hours = Math.floor(minutes / 60);
+	const mins = minutes % 60;
+	if (hours > 0 && mins > 0) {
+		return `${hours}小时${mins}分`;
+	}
+	if (hours > 0) {
+		return `${hours}小时`;
+	}
+	return `${mins}分钟`;
+}
+
+function segmentWidth(item: AutonomicSegment, total: number): string {
+	if (total <= 0) {
+		return "0%";
+	}
+	return (item.duration / total * 100).toFixed(2) + "%";
+}
+
+function selectSegment(index: number) {
+	selectedIndex.value = index;
+}
+
+const totalMinutes = computed((): number => {
+	let total = 0;
+	segments.forEach((item) => {
+		total += item.duration;
+	});
+	return total;
+});
+
+const selectedSegment = computed((): AutonomicSegment => {
+	if (selectedIndex.value < 0 || selectedIndex.value >= segments.length) {
+		return segments[0];
+	}
+	return segments[selectedIndex.value];
+});
+
+const summaryItems = computed((): SummaryItem[] => {
+	const order: AutonomicState[] = ["parasympathetic", "sympathetic", "transition"];
+	const items: SummaryItem[] = [];
+	order.forEach((state) => {
+		let minutes = 0;
+		let label = "";
+		segments.forEach((item) => {
+			if (item.state == state) {
+				minutes += item.duration;
+				label = item.label;
+			}
+		});
+		items.push({
+			state: state,
+			label: label,
+			color: stateColor(state),
+			durationText: formatDuration(minutes)
+		});
+	});
+	return items;
+});
+</script>
+
+<style lang="scss" scoped>
+.autonomic-card {
+	background-image: linear-gradient(to left, #1a1a16, #060702);
+	border: 1px solid #25261f;
+	border-radius: 20px;
+	padding: 16px;
+}
+
+.mock-badge {
+	padding: 2px 8px;
+	border-radius: 999px;
+	border: 1px solid #34352c;
+	background-color: rgba(255, 255, 255, 0.04);
+}
+
+.duration-pill {
+	padding: 4px 10px;
+	border-radius: 999px;
+	background-color: rgba(255, 255, 255, 0.06);
+}
+
+.timeline-track {
+	height: 44px;
+	border-radius: 12px;
+	overflow: hidden;
+	background-color: #1f201a;
+	border: 1px solid #2b2c25;
+}
+
+.summary-row {
+	padding-top: 12px;
+	border-top: 1px solid #25261f;
+}
+</style>

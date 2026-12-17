@@ -38,6 +38,9 @@
 			<!-- 恢复性睡眠 -->
 			<SleepRecovery></SleepRecovery>
 
+			<!-- 夜间自主神经状态 -->
+			<SleepAutonomic></SleepAutonomic>
+
 			<!-- 睡眠期间数据 -->
 			<SleepDuringStats v-model:activeMetric="sleepActiveMetric"></SleepDuringStats>
 
@@ -55,6 +58,7 @@ import Header from "./components/header.uvue";
 import Status from "./components/status.uvue";
 import SleepProgress from "./components/sleep-progress.uvue";
 import SleepRecovery from "./components/sleep-recovery.uvue";
+import SleepAutonomic from "./components/sleep-autonomic.uvue";
 import SleepDuringStats from "./components/sleep-during-stats.uvue";
 import SleepTrend from "./components/sleep-trend.uvue";
 
