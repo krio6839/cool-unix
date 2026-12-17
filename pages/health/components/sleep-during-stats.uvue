@@ -1,6 +1,6 @@
 <template>
-	<view class="mb-4">
-		<cl-text :size="16" color="white" :pt="{ className: 'font-bold mb-3' }">
+	<view class="mb-6">
+		<cl-text :size="16" color="white" :pt="{ className: 'font-bold mb-4' }">
 			{{ title }}
 		</cl-text>
 

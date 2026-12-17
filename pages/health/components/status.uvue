@@ -1,5 +1,5 @@
 <template>
-	<view class="health-status w-full h-20 mb-4 p-4 shadow-md">
+	<view class="health-status w-full h-20 mb-6 p-4 shadow-md">
 		<view class="flex flex-row items-center justify-around h-full">
 			<template v-for="(item, index) in props.items" :key="index">
 				<view v-if="index != 0" class="divider"></view>

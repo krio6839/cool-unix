@@ -1,105 +1,105 @@
 <template>
-	<view class="mb-4">
-		<view class="autonomic-card">
-			<!-- 标题 -->
-			<view class="flex flex-row items-center justify-between mb-4">
-				<cl-text :size="16" color="white" :pt="{ className: 'font-bold' }">
-					夜间自主神经状态
-				</cl-text>
-				<view class="mock-badge">
-					<cl-text :size="10" color="rgba(255,255,255,0.5)">模拟数据</cl-text>
-				</view>
+	<view class="mb-6">
+		<!-- 标题（与其他模块标题左对齐，放在卡片外） -->
+		<view class="flex flex-row items-center justify-between mb-4">
+			<cl-text :size="16" color="white" :pt="{ className: 'font-bold' }">
+				夜间自主神经状态
+			</cl-text>
+			<view class="mock-badge">
+				<cl-text :size="10" color="rgba(255,255,255,0.5)">模拟数据</cl-text>
 			</view>
+		</view>
 
-			<!-- 选中时段信息 -->
-			<view class="flex flex-row items-center justify-between mb-3 px-1">
-				<view class="flex flex-col">
-					<cl-text :size="12" color="rgba(255,255,255,0.5)">
-						{{ selectedSegment.start }} - {{ selectedSegment.end }}
-					</cl-text>
-					<view class="flex flex-row items-center mt-1">
+		<view class="autonomic-card">
+			<template v-if="segments.length > 0">
+				<!-- 时间轴色带：23:00 - 07:00，按各段时长占比分配宽度，点击切换选中段 -->
+				<view class="relative w-full mt-1">
+					<view class="timeline-track flex flex-row w-full">
 						<view
-							class="w-2 h-2 rounded-full mr-2"
-							:style="{ backgroundColor: stateColor(selectedSegment.state) }"
+							v-for="(item, index) in segments"
+							:key="item.id"
+							class="h-full"
+							:style="{
+								width: segmentWidth(item, totalMinutes),
+								backgroundColor: stateColor(item.state)
+							}"
+							@tap="selectSegment(index)"
 						></view>
-						<cl-text :size="14" color="white" :pt="{ className: 'font-bold' }">
-							{{ selectedSegment.label }}
-						</cl-text>
 					</view>
+					<!-- 选中段中点竖向指示线 -->
+					<view class="selected-marker" :style="{ left: selectedMarkerLeft }"></view>
 				</view>
-				<view class="duration-pill">
-					<cl-text :size="13" color="white" :pt="{ className: 'font-bold' }">
+
+				<!-- 时间刻度 -->
+				<view class="flex flex-row items-center justify-between mt-2 px-0.5">
+					<cl-text
+						v-for="(tick, index) in timeTicks"
+						:key="index"
+						:size="11"
+						color="rgba(255,255,255,0.4)"
+					>
+						{{ tick }}
+					</cl-text>
+				</view>
+
+				<!-- 选中时段信息 -->
+				<view class="selected-bar flex flex-row items-center justify-between mt-4">
+					<cl-text :size="14" color="white">
+						{{ selectedSegment.start }}–{{ selectedSegment.end }} {{ selectedSegment.label }}
+					</cl-text>
+					<cl-text
+						:size="15"
+						:color="stateColor(selectedSegment.state)"
+						:pt="{ className: 'font-bold' }"
+					>
 						{{ formatDuration(selectedSegment.duration) }}
 					</cl-text>
 				</view>
-			</view>
 
-			<!-- 时间轴色带：23:00 - 07:00，按各段时长占比分配宽度，点击切换选中段 -->
-			<view class="timeline-track flex flex-row w-full">
-				<view
-					v-for="(item, index) in segments"
-					:key="item.id"
-					class="h-full"
-					:style="{
-						width: segmentWidth(item, totalMinutes),
-						backgroundColor: stateColor(item.state),
-						borderWidth: selectedIndex == index ? '2px' : '0px',
-						borderColor: '#FFFFFF',
-						borderStyle: 'solid',
-						opacity: selectedIndex == index ? 1 : 0.5
-					}"
-					@tap="selectSegment(index)"
-				></view>
-			</view>
-
-			<!-- 时间刻度 -->
-			<view class="flex flex-row items-center justify-between mt-2 px-0.5">
-				<cl-text
-					v-for="(tick, index) in timeTicks"
-					:key="index"
-					:size="11"
-					color="rgba(255,255,255,0.4)"
-				>
-					{{ tick }}
-				</cl-text>
-			</view>
-
-			<!-- 三类状态时长汇总 -->
-			<view class="summary-row flex flex-row items-center mt-4">
-				<view
-					v-for="(item, index) in summaryItems"
-					:key="item.state"
-					class="flex flex-row items-center flex-1"
-				>
+				<!-- 三类状态时长汇总 -->
+				<view class="summary-list mt-3">
 					<view
-						class="w-2 h-2 rounded-full mr-2"
-						:style="{ backgroundColor: item.color }"
-					></view>
-					<view class="flex flex-col">
-						<cl-text :size="11" color="rgba(255,255,255,0.5)">{{ item.label }}</cl-text>
-						<cl-text :size="13" color="white" :pt="{ className: 'font-bold mt-0.5' }">
+						v-for="(item, index) in summaryItems"
+						:key="item.state"
+						class="summary-item flex flex-row items-center justify-between"
+					>
+						<view class="flex flex-row items-center">
+							<view
+								class="summary-dot mr-3"
+								:style="{ backgroundColor: item.color }"
+							></view>
+							<cl-text :size="14" color="rgba(255,255,255,0.85)">{{ item.label }}</cl-text>
+						</view>
+						<cl-text :size="15" color="white" :pt="{ className: 'font-bold' }">
 							{{ item.durationText }}
 						</cl-text>
 					</view>
 				</view>
+			</template>
+			<view v-else class="flex flex-row items-center justify-center" style="height: 160px">
+				<cl-text :size="12" color="rgba(255,255,255,0.4)">{{
+					loading ? "夜间状态生成中..." : "暂无夜间自主神经数据"
+				}}</cl-text>
+			</view>
+
+			<!-- 免责声明 -->
+			<view class="disclaimer mt-3 pt-3">
+				<cl-text :size="10" color="rgba(255,255,255,0.35)">
+					状态为算法估算，仅供参考
+				</cl-text>
 			</view>
 		</view>
 	</view>
 </template>
 
 <script lang="ts" setup>
-import { ref, computed } from "vue";
-import { formatDurationMinutes } from "@/.cool";
+import { ref, computed, watch } from "vue";
+import { useStore, formatDurationMinutes, parseTimeToMinutes, minutesToClockTime, isNumber } from "@/.cool";
+import type { AutonomicSegment, AutonomicState } from "@/.cool/types/sleep";
 
-type AutonomicState = "parasympathetic" | "sympathetic" | "transition";
-
-type AutonomicSegment = {
-	id: number;
-	start: string;
-	end: string;
-	state: AutonomicState;
-	label: string;
-	duration: number; // 分钟
+type Props = {
+	date?: string;
+	refreshKey?: number;
 };
 
 type SummaryItem = {
@@ -109,19 +109,26 @@ type SummaryItem = {
 	durationText: string;
 };
 
-// 模拟数据：23:00 - 07:00 共 480 分钟，待后端提供夜间自主神经接口后替换为接口数据。
-const segments: AutonomicSegment[] = [
-	{ id: 1, start: "23:00", end: "23:20", state: "transition", label: "转换阶段", duration: 20 },
-	{ id: 2, start: "23:20", end: "03:10", state: "parasympathetic", label: "副交感神经主导", duration: 230 },
-	{ id: 3, start: "03:10", end: "04:00", state: "sympathetic", label: "交感神经主导", duration: 50 },
-	{ id: 4, start: "04:00", end: "05:50", state: "parasympathetic", label: "副交感神经主导", duration: 110 },
-	{ id: 5, start: "05:50", end: "07:00", state: "sympathetic", label: "交感神经主导", duration: 70 }
-];
+const props = withDefaults(defineProps<Props>(), {
+	date: "",
+	refreshKey: 0
+});
 
-const timeTicks: string[] = ["23:00", "01:00", "03:00", "05:00", "07:00"];
+const { device, sleep } = useStore();
 
-// 默认选中 03:10 - 04:00 交感神经主导段，与设计稿一致。
-const selectedIndex = ref<number>(2);
+const emptySegment: AutonomicSegment = {
+	id: 0,
+	start: "--",
+	end: "--",
+	state: "transition",
+	label: "--",
+	duration: 0
+};
+
+const selectedIndex = ref<number>(0);
+
+const segments = computed((): AutonomicSegment[] => sleep.autonomicSegments.value ?? []);
+const loading = computed((): boolean => sleep.autonomicLoading.value);
 
 // 模板只能调用组件内函数，不能直接调用从外部导入的工具函数，这里包一层。
 function formatDuration(minutes: number): string {
@@ -130,14 +137,13 @@ function formatDuration(minutes: number): string {
 
 function stateColor(state: AutonomicState): string {
 	if (state == "parasympathetic") {
-		return "#3B82F6";
+		return "#3B8CFF";
 	}
 	if (state == "sympathetic") {
 		return "#FE8C04";
 	}
-	return "#6B7280";
+	return "#9A9A9E";
 }
-
 
 function segmentWidth(item: AutonomicSegment, total: number): string {
 	if (total <= 0) {
@@ -152,26 +158,62 @@ function selectSegment(index: number) {
 
 const totalMinutes = computed((): number => {
 	let total = 0;
-	segments.forEach((item) => {
+	segments.value.forEach((item) => {
 		total += item.duration;
 	});
 	return total;
 });
 
 const selectedSegment = computed((): AutonomicSegment => {
-	if (selectedIndex.value < 0 || selectedIndex.value >= segments.length) {
-		return segments[0];
+	const list = segments.value;
+	if (selectedIndex.value < 0 || selectedIndex.value >= list.length) {
+		return emptySegment;
 	}
-	return segments[selectedIndex.value];
+	return list[selectedIndex.value];
+});
+
+const timeTicks = computed((): string[] => {
+	const list = segments.value;
+	if (list.length == 0) {
+		return [];
+	}
+	const start = parseTimeToMinutes(list[0].start);
+	let end = parseTimeToMinutes(list[list.length - 1].end);
+	if (!isNumber(start) || !isNumber(end)) {
+		return [];
+	}
+	if (end <= start) {
+		end += 24 * 60;
+	}
+	const ticks: string[] = [];
+	for (let i = 0; i <= 4; i++) {
+		ticks.push(minutesToClockTime(start + Math.round((end - start) * i / 4)));
+	}
+	return ticks;
+});
+
+const selectedMarkerLeft = computed((): string => {
+	const total = totalMinutes.value;
+	const list = segments.value;
+	if (total <= 0 || list.length == 0) {
+		return "0%";
+	}
+	let elapsed = 0;
+	for (let i = 0; i < selectedIndex.value && i < list.length; i++) {
+		elapsed += list[i].duration;
+	}
+	elapsed += selectedSegment.value.duration / 2;
+	return (elapsed / total * 100).toFixed(2) + "%";
 });
 
 const summaryItems = computed((): SummaryItem[] => {
+	const list = segments.value;
 	const order: AutonomicState[] = ["parasympathetic", "sympathetic", "transition"];
 	const items: SummaryItem[] = [];
 	order.forEach((state) => {
 		let minutes = 0;
 		let label = "";
-		segments.forEach((item) => {
+		list.forEach((item) => {
 			if (item.state == state) {
 				minutes += item.duration;
 				label = item.label;
@@ -186,6 +228,28 @@ const summaryItems = computed((): SummaryItem[] => {
 	});
 	return items;
 });
+
+async function fetchAutonomic() {
+	const deviceId = device.boundDeviceId ?? "";
+	await sleep.fetchAutonomic(deviceId, props.date ?? "");
+	const list = segments.value;
+	let target = 0;
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].state == "sympathetic") {
+			target = i;
+			break;
+		}
+	}
+	selectedIndex.value = target;
+}
+
+watch(
+	computed((): string => `${props.date}|${props.refreshKey}`),
+	() => {
+		fetchAutonomic();
+	},
+	{ immediate: true }
+);
 </script>
 
 <style lang="scss" scoped>
@@ -203,22 +267,47 @@ const summaryItems = computed((): SummaryItem[] => {
 	background-color: rgba(255, 255, 255, 0.04);
 }
 
-.duration-pill {
-	padding: 4px 10px;
-	border-radius: 999px;
-	background-color: rgba(255, 255, 255, 0.06);
-}
-
 .timeline-track {
-	height: 44px;
-	border-radius: 12px;
+	height: 48px;
+	border-radius: 999px;
 	overflow: hidden;
-	background-color: #1f201a;
+	background-color: #1c1c1e;
 	border: 1px solid #2b2c25;
 }
 
-.summary-row {
-	padding-top: 12px;
+.selected-marker {
+	position: absolute;
+	top: -7px;
+	bottom: -7px;
+	width: 3px;
+	margin-left: -1.5px;
+	border-radius: 2px;
+	background-color: #ffffff;
+}
+
+.selected-bar {
+	background-color: #1c1c1e;
+	border: 1px solid #2b2c25;
+	border-radius: 14px;
+	padding: 12px 14px;
+}
+
+.summary-list {
 	border-top: 1px solid #25261f;
+	padding-top: 4px;
+}
+
+.summary-item {
+	padding: 8px 2px;
+}
+
+.summary-dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 999px;
+}
+
+.disclaimer {
+	border-top: 1px solid #1f201a;
 }
 </style>

@@ -1,5 +1,5 @@
 <template>
-	<view class="mb-4">
+	<view class="mb-6">
 		<view class="flex flex-row justify-between items-center mb-2">
 			<view class="flex flex-col">
 				<cl-text :size="22" color="white">{{ formattedDate }}</cl-text>

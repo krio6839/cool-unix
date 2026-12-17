@@ -1,7 +1,7 @@
 <template>
 	<view class="w-full">
 		<!-- 头部标题 -->
-		<view class="flex flex-row justify-between items-center">
+		<view class="flex flex-row justify-between items-center mb-1">
 			<!-- 标题 -->
 			<cl-text :size="16" color="white" :pt="{ className: 'font-bold mb-3' }"> 趋势 </cl-text>
 			<cl-tabs

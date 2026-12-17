@@ -39,7 +39,7 @@
 			<SleepRecovery></SleepRecovery>
 
 			<!-- 夜间自主神经状态 -->
-			<SleepAutonomic></SleepAutonomic>
+			<SleepAutonomic :date="currentDate" :refresh-key="autonomicRefreshKey"></SleepAutonomic>
 
 			<!-- 睡眠期间数据 -->
 			<SleepDuringStats v-model:activeMetric="sleepActiveMetric"></SleepDuringStats>
@@ -66,6 +66,16 @@ const { device, sleep } = useStore();
 const currentDate = ref<string>(dayUts().format("YYYY-MM-DD"));
 
 const sleepActiveMetric = ref<string>("heartRate");
+// 每次重新进入页面时自增，让夜间自主神经的模拟接口重新生成一组随机数据。
+const autonomicRefreshKey = ref<number>(0);
+let hasShownSleepPage = false;
+
+onShow(() => {
+	if (hasShownSleepPage) {
+		autonomicRefreshKey.value += 1;
+	}
+	hasShownSleepPage = true;
+});
 
 async function fetchSleepStatus() {
 	await sleep.fetchStatus(device.boundDeviceId, currentDate.value);

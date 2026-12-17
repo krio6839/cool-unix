@@ -1,8 +1,8 @@
 <template>
-	<view class="sleep-progress mb-4">
+	<view class="sleep-progress mb-6">
 		<!-- 建议睡眠时长 -->
-		<view class="mb-4">
-			<cl-text :size="16" color="white" :pt="{ className: 'font-bold mb-3' }">
+		<view class="mb-6">
+			<cl-text :size="16" color="white" :pt="{ className: 'font-bold mb-4' }">
 				建议睡眠时长
 			</cl-text>
 
