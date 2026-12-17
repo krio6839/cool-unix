@@ -56,7 +56,7 @@
 			</view>
 
 			<!-- 趋势图表 -->
-			<Chart class="mb-6" :option-data="chartOption" :height="200" :show-footer="false"></Chart>
+			<Chart class="mb-6" :option-data="chartOption" :height="200" :loading="recovery.trendLoading.value" :show-footer="false"></Chart>
 			<cl-tabs
 				v-model="currentTimeRange"
 				:list="timeRanges"

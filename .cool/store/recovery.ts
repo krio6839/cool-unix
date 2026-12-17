@@ -1,7 +1,15 @@
 import { ref } from "vue";
 import { request } from "../service";
-import { getErrorMessage, isArray, isNull, isObject, parse } from "../utils";
+import { getErrorMessage, isArray, isNull, isObject, parse, CachedQuery } from "../utils";
 import type { SuperRecoveryApiResponse, AtlCtlTrendData } from "../types/recovery";
+
+const RECOVERY_CACHE_TTL_MS = 60 * 1000;
+
+type RecoveryTrendSnapshot = {
+	atl: number[];
+	ctl: number[];
+	dates: string[];
+};
 
 export class Recovery {
 	data = ref<SuperRecoveryApiResponse | null>(null);
@@ -12,6 +20,9 @@ export class Recovery {
 	atlTrendData = ref<number[]>([]);
 	ctlTrendData = ref<number[]>([]);
 	trendDates = ref<string[]>([]);
+	trendLoading = ref<boolean>(false);
+
+	private trendQuery: CachedQuery = new CachedQuery(RECOVERY_CACHE_TTL_MS);
 
 	fetchStatus(deviceId: string): Promise<void> {
 		return new Promise((resolve, reject) => {
@@ -33,6 +44,32 @@ export class Recovery {
 	}
 
 	fetchTrend(deviceId: string, startDate: string, endDate: string): Promise<void> {
+		const key = "recovery|" + startDate + "|" + endDate;
+		return this.trendQuery.run(
+			key,
+			() => this.requestTrend(deviceId, startDate, endDate),
+			(data: any) => {
+				const snapshot = data as RecoveryTrendSnapshot;
+				this.atlTrendData.value = snapshot.atl;
+				this.ctlTrendData.value = snapshot.ctl;
+				this.trendDates.value = snapshot.dates;
+			},
+			() => {
+				this.atlTrendData.value = [];
+				this.ctlTrendData.value = [];
+				this.trendDates.value = [];
+			},
+			(loading: boolean) => {
+				this.trendLoading.value = loading;
+			}
+		);
+	}
+
+	private requestTrend(
+		deviceId: string,
+		startDate: string,
+		endDate: string
+	): Promise<any> {
 		return new Promise((resolve, reject) => {
 			request({
 				url: `/devices/${deviceId}/atlctl`,
@@ -40,10 +77,19 @@ export class Recovery {
 				data: { startDate, endDate } as UTSJSONObject
 			})
 				.then((res) => {
-					if (res != null && isArray(res)) {
-						this.setTrendData(res);
-					}
-					resolve();
+					const list =
+						res != null && isArray(res)
+							? (res as any[]).map((item) => parse<AtlCtlTrendData>(item)!)
+							: ([] as AtlCtlTrendData[]);
+					const atl: number[] = [];
+					const ctl: number[] = [];
+					const dates: string[] = [];
+					list.forEach((item) => {
+						atl.push(item.atl);
+						ctl.push(item.ctl);
+						dates.push(item.date);
+					});
+					resolve({ atl: atl, ctl: ctl, dates: dates });
 				})
 				.catch((err) => {
 					console.error("获取超量恢复趋势失败:", err);
@@ -56,7 +102,6 @@ export class Recovery {
 		if (isNull(data)) {
 			return;
 		}
-
 		const statusData = parse<SuperRecoveryApiResponse>(data)!;
 		this.data.value = statusData;
 		this.tsb.value = statusData.tsb ?? 0;
@@ -68,7 +113,6 @@ export class Recovery {
 		if (isNull(data)) {
 			return;
 		}
-
 		const trendDataResult = (data as any[]).map((item) => parse<AtlCtlTrendData>(item)!);
 		this.atlTrendData.value = trendDataResult.map((item) => item.atl);
 		this.ctlTrendData.value = trendDataResult.map((item) => item.ctl);
@@ -83,6 +127,7 @@ export class Recovery {
 		this.atlTrendData.value = [];
 		this.ctlTrendData.value = [];
 		this.trendDates.value = [];
+		this.trendLoading.value = false;
 	}
 }
 

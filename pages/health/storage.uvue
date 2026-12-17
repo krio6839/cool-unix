@@ -37,6 +37,7 @@
 				:title="'当日能量曲线'"
 				:option-data="energyChartOption"
 				:height="200"
+				:loading="energy.statusLoading.value"
 				:show-footer="false"
 			></Chart>
 
@@ -45,6 +46,7 @@
 				:title="'身体储能趋势'"
 				:option-data="bodyEnergyChartOption"
 				:height="200"
+				:loading="energy.trendQuery.loading.value"
 				:show-footer="false"
 				:show-tool="true"
 				@days-change="onTrendDaysChange"
@@ -124,7 +126,7 @@ const energyChartOption = computed((): UTSJSONObject => {
 });
 
 const bodyEnergyChartOption = computed((): UTSJSONObject => {
-	const chartData = energy.bodyEnergyChartData.value ?? [];
+	const chartData = energy.trendQuery.data.value as DateValuePair[];
 	const fullDateData = getDateList(currentDate.value, getDaysFromOption(trendDays.value));
 	const dateData = fullDateData.map((date: string): string => date.slice(5));
 	const valueData = fullDateData.map(

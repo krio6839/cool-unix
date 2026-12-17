@@ -1,8 +1,10 @@
 import { ref } from "vue";
 import { request } from "../service";
-import { getErrorMessage, isArray, isNull, isObject, parse } from "../utils";
+import { getErrorMessage, isArray, isNull, isObject, parse, QueryBox } from "../utils";
 import type { LoadStatusApiResponse, LoadZones, HeartRateZoneItems } from "../types/load";
 import type { TimeValuePair, DateValuePair } from "../types/common";
+
+const LOAD_CACHE_TTL_MS = 60 * 1000;
 
 export class Load {
 	data = ref<LoadStatusApiResponse | null>(null);
@@ -17,9 +19,10 @@ export class Load {
 	loadZones = ref<LoadZones | null>(null);
 	heartRateZoneData = ref<TimeValuePair[]>([]);
 	heartRateZoneItems = ref<HeartRateZoneItems | null>(null);
-	loadTrendData = ref<DateValuePair[]>([]);
-	sportLoadTrendData = ref<DateValuePair[]>([]);
-	sleepPressureTrendData = ref<DateValuePair[]>([]);
+	// 三张趋势图各自独立的时间范围，用独立查询盒，避免互相顶掉在途请求。
+	loadTrendQuery: QueryBox = new QueryBox(LOAD_CACHE_TTL_MS);
+	sportLoadQuery: QueryBox = new QueryBox(LOAD_CACHE_TTL_MS);
+	sleepPressureQuery: QueryBox = new QueryBox(LOAD_CACHE_TTL_MS);
 
 	fetchStatus(deviceId: string, date?: string): Promise<void> {
 		return new Promise((resolve, reject) => {
@@ -46,68 +49,46 @@ export class Load {
 		});
 	}
 
-	fetchTrend(deviceId: string, startDate: string, endDate: string): Promise<void> {
+	private requestTrendList(
+		url: string,
+		startDate: string,
+		endDate: string
+	): Promise<any> {
 		return new Promise((resolve, reject) => {
 			request({
-				url: `/devices/${deviceId}/load_trend`,
+				url: url,
 				method: "GET",
 				data: { startDate, endDate } as UTSJSONObject
 			})
 				.then((res) => {
 					if (res != null && isArray(res)) {
-						this.loadTrendData.value = (res as any[]).map(
-							(item) => parse<DateValuePair>(item)!
-						);
+						resolve((res as any[]).map((item) => parse<DateValuePair>(item)!));
+					} else {
+						resolve([] as DateValuePair[]);
 					}
-					resolve();
 				})
 				.catch((err) => {
-					console.error("获取负荷趋势失败:", err);
 					reject(getErrorMessage(err, "请求失败"));
 				});
 		});
+	}
+
+	fetchTrend(deviceId: string, startDate: string, endDate: string): Promise<void> {
+		return this.loadTrendQuery.fetch("load|" + startDate + "|" + endDate, () =>
+			this.requestTrendList(`/devices/${deviceId}/load_trend`, startDate, endDate)
+		);
 	}
 
 	fetchSportLoad(deviceId: string, startDate: string, endDate: string): Promise<void> {
-		return new Promise((resolve, reject) => {
-			request({
-				url: `/devices/${deviceId}/sport_load`,
-				method: "GET",
-				data: { startDate, endDate } as UTSJSONObject
-			})
-				.then((res) => {
-					if (res != null && isArray(res)) {
-						const list = (res as any[]).map((item) => parse<DateValuePair>(item)!);
-						this.sportLoadTrendData.value = list;
-					}
-					resolve();
-				})
-				.catch((err) => {
-					console.error("获取运动负荷失败:", err);
-					reject(getErrorMessage(err, "请求失败"));
-				});
-		});
+		return this.sportLoadQuery.fetch("sport|" + startDate + "|" + endDate, () =>
+			this.requestTrendList(`/devices/${deviceId}/sport_load`, startDate, endDate)
+		);
 	}
 
 	fetchSleepPressure(deviceId: string, startDate: string, endDate: string): Promise<void> {
-		return new Promise((resolve, reject) => {
-			request({
-				url: `/devices/${deviceId}/sleep_pressure`,
-				method: "GET",
-				data: { startDate, endDate } as UTSJSONObject
-			})
-				.then((res) => {
-					if (res != null && isArray(res)) {
-						const list = (res as any[]).map((item) => parse<DateValuePair>(item)!);
-						this.sleepPressureTrendData.value = list;
-					}
-					resolve();
-				})
-				.catch((err) => {
-					console.error("获取睡眠压力失败:", err);
-					reject(getErrorMessage(err, "请求失败"));
-				});
-		});
+		return this.sleepPressureQuery.fetch("sleepPressure|" + startDate + "|" + endDate, () =>
+			this.requestTrendList(`/devices/${deviceId}/sleep_pressure`, startDate, endDate)
+		);
 	}
 
 	setStatusData(data: any): void {
@@ -141,9 +122,9 @@ export class Load {
 		this.loadZones.value = null;
 		this.heartRateZoneData.value = [];
 		this.heartRateZoneItems.value = null;
-		this.loadTrendData.value = [];
-		this.sportLoadTrendData.value = [];
-		this.sleepPressureTrendData.value = [];
+		this.loadTrendQuery.clear();
+		this.sportLoadQuery.clear();
+		this.sleepPressureQuery.clear();
 	}
 }
 

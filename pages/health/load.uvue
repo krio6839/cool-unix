@@ -79,6 +79,7 @@
 				:showFooter="true"
 				:option-data="loadZoneChartOption"
 				:height="200"
+				:loading="load.loadTrendQuery.loading.value"
 				@days-change="onLoadTrendDaysChange"
 			></Chart>
 
@@ -89,6 +90,7 @@
 				:showFooter="true"
 				:option-data="exerciseChartOption"
 				:height="200"
+				:loading="load.sportLoadQuery.loading.value"
 				@days-change="onSportLoadDaysChange"
 			></Chart>
 
@@ -99,6 +101,7 @@
 				:showFooter="true"
 				:option-data="sleepChartOption"
 				:height="200"
+				:loading="load.sleepPressureQuery.loading.value"
 				@days-change="onSleepPressureDaysChange"
 			></Chart>
 
@@ -293,7 +296,7 @@ const realtimeChartOption = computed((): UTSJSONObject => {
 });
 
 const loadZoneChartOption = computed((): UTSJSONObject => {
-	const chartData = load.loadTrendData.value ?? [];
+	const chartData = load.loadTrendQuery.data.value as DateValuePair[];
 	const days = getDaysFromOption(loadTrendDays.value);
 	const dateData = getDateAxisData(currentDate.value, days);
 	const valueData = getDateValueData(chartData, currentDate.value, days);
@@ -335,7 +338,7 @@ const loadZoneChartOption = computed((): UTSJSONObject => {
 });
 
 const exerciseChartOption = computed((): UTSJSONObject => {
-	const chartData = load.sportLoadTrendData.value ?? [];
+	const chartData = load.sportLoadQuery.data.value as DateValuePair[];
 	const days = getDaysFromOption(sportLoadDays.value);
 	const dateData = getDateAxisData(currentDate.value, days);
 	const valueData = getDateValueData(chartData, currentDate.value, days);
@@ -378,7 +381,7 @@ const exerciseChartOption = computed((): UTSJSONObject => {
 });
 
 const sleepChartOption = computed((): UTSJSONObject => {
-	const chartData = load.sleepPressureTrendData.value ?? [];
+	const chartData = load.sleepPressureQuery.data.value as DateValuePair[];
 	const days = getDaysFromOption(sleepPressureDays.value);
 	const dateData = getDateAxisData(currentDate.value, days);
 	const valueData = getDateValueData(chartData, currentDate.value, days);

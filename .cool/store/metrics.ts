@@ -1,6 +1,6 @@
 import { ref } from "vue";
 import { request } from "../service";
-import { isObject, parse, minutesToClockTime, isFresh, nowMs, LatestRequestGate } from "../utils";
+import { isObject, parse, minutesToClockTime, nowMs, CachedQuery } from "../utils";
 import type { BodyMetricsApiResponse, BodyMetricsTodayApiResponse } from "../types/metrics";
 import type { DateValuePair, TimeValuePair } from "../types/common";
 
@@ -69,7 +69,6 @@ function buildMockTodayMetrics(metric: string): BodyMetricsTodayApiResponse {
 }
 
 type MetricsSnapshot = {
-	key: string;
 	data: BodyMetricsApiResponse | null;
 	currentData: string;
 	normalRange: string;
@@ -80,17 +79,29 @@ type MetricsSnapshot = {
 	analysisText: string;
 	updateTime: string;
 	isMock: boolean;
-	fetchedAt: number;
 };
 
-function snapshotFromHistory(
-	key: string,
-	data: BodyMetricsApiResponse,
-	fetchedAt: number
-): MetricsSnapshot {
+function emptySnapshot(): MetricsSnapshot {
+	return {
+		data: null,
+		currentData: "",
+		normalRange: "",
+		trendData: [],
+		todayTrendData: [],
+		trendDates: [],
+		trendValues: [],
+		analysisText: "",
+		updateTime: "",
+		isMock: false
+	};
+}
+
+function snapshotFromHistory(data: BodyMetricsApiResponse | null): MetricsSnapshot {
+	if (data == null) {
+		return emptySnapshot();
+	}
 	const list = data.trendData ?? [];
 	return {
-		key: key,
 		data: data,
 		currentData: data.currentData ?? "",
 		normalRange: data.normalRange ?? "",
@@ -100,19 +111,13 @@ function snapshotFromHistory(
 		trendValues: list.map((item) => item.value),
 		analysisText: data.analysisText ?? "",
 		updateTime: data.updateTime ?? "",
-		isMock: false,
-		fetchedAt: fetchedAt
+		isMock: false
 	};
 }
 
-function snapshotFromToday(
-	key: string,
-	data: BodyMetricsTodayApiResponse,
-	fetchedAt: number
-): MetricsSnapshot {
+function snapshotFromToday(data: BodyMetricsTodayApiResponse): MetricsSnapshot {
 	const list = data.trendData ?? [];
 	return {
-		key: key,
 		data: null,
 		currentData: data.currentData ?? "",
 		normalRange: data.normalRange ?? "",
@@ -122,8 +127,7 @@ function snapshotFromToday(
 		trendValues: list.map((item) => item.value),
 		analysisText: data.analysisText ?? "",
 		updateTime: data.updateTime ?? "",
-		isMock: true,
-		fetchedAt: fetchedAt
+		isMock: true
 	};
 }
 
@@ -140,15 +144,11 @@ export class Metrics {
 	updateTime = ref<string>("");
 	isMock = ref<boolean>(false);
 
-	private gate: LatestRequestGate = new LatestRequestGate();
-	private cache: Map<string, MetricsSnapshot> = new Map<string, MetricsSnapshot>();
+	private query: CachedQuery = new CachedQuery(METRICS_CACHE_TTL_MS);
 
 	/**
-	 * 统一的指标视图取数：
-	 * - 切换时无缓存立即清空旧指标展示并 loading；
-	 * - 有未过期缓存立即展示、不发请求；
-	 * - 有已过期缓存先展示旧数据，后台静默刷新；
-	 * - 用 LatestRequestGate 丢弃过期响应，避免快速切换指标时旧结果覆盖新指标。
+	 * 指标视图取数（key = metric|range）：无缓存先清空旧指标并 loading；
+	 * 有未过期缓存直接展示；过期缓存先展示再后台刷新；过期响应由 CachedQuery 丢弃。
 	 */
 	async fetchMetricsView(
 		deviceId: string,
@@ -157,65 +157,59 @@ export class Metrics {
 		startDate: string,
 		endDate: string
 	): Promise<void> {
-		const key = `${metric}|${range}`;
-		const token = this.gate.begin(key);
-		const cached = this.cache.get(key);
-		if (cached != null) {
-			this.applySnapshot(cached);
-			this.loading.value = false;
-			if (isFresh(cached.fetchedAt, METRICS_CACHE_TTL_MS, nowMs())) {
-				return;
-			}
-		} else {
-			this.clearForLoading();
-			this.loading.value = true;
+		const key = metric + "|" + range;
+		try {
+			await this.query.run(
+				key,
+				() => this.loadSnapshot(metric, range, startDate, endDate, deviceId),
+				(data: any) => {
+					this.applySnapshot(data as MetricsSnapshot);
+				},
+				() => {
+					this.clearForLoading();
+				},
+				(loading: boolean) => {
+					this.loading.value = loading;
+				}
+			);
+		} catch (err) {
+			console.error("获取身体指标失败:", err);
 		}
+	}
 
+	private loadSnapshot(
+		metric: string,
+		range: string,
+		startDate: string,
+		endDate: string,
+		deviceId: string
+	): Promise<any> {
 		if (range == "today") {
-			await new Promise<void>((resolve) => {
+			// 模拟独立「今天」分钟级接口，接口就绪后替换为真实 request。
+			return new Promise((resolve) => {
 				setTimeout(() => {
-					let snapshot: MetricsSnapshot | null = null;
-					try {
-						snapshot = snapshotFromToday(key, buildMockTodayMetrics(metric), nowMs());
-					} catch (err) {
-						console.error("生成今日指标模拟数据失败:", err);
-					}
-					if (snapshot != null && this.gate.isLatest(key, token)) {
-						this.cache.set(key, snapshot);
-						this.applySnapshot(snapshot);
-					}
-					if (this.gate.isLatest(key, token)) {
-						this.loading.value = false;
-					}
-					resolve();
+					resolve(snapshotFromToday(buildMockTodayMetrics(metric)));
 				}, 260);
 			});
-			return;
 		}
-
-		try {
-			const res = await request({
+		return new Promise((resolve) => {
+			request({
 				url: `/devices/${deviceId}/body_metrics`,
 				method: "GET",
 				data: { metric, startDate, endDate } as UTSJSONObject
-			});
-			if (!this.gate.isLatest(key, token)) {
-				return;
-			}
-			if (res != null && isObject(res)) {
-				const metricsData = parse<BodyMetricsApiResponse>(res)!;
-				const snapshot = snapshotFromHistory(key, metricsData, nowMs());
-				this.cache.set(key, snapshot);
-				this.applySnapshot(snapshot);
-			}
-			this.loading.value = false;
-		} catch (err) {
-			if (!this.gate.isLatest(key, token)) {
-				return;
-			}
-			this.loading.value = false;
-			console.error("获取身体指标失败:", err);
-		}
+			})
+				.then((res) => {
+					if (res != null && isObject(res)) {
+						resolve(snapshotFromHistory(parse<BodyMetricsApiResponse>(res)!));
+					} else {
+						resolve(emptySnapshot());
+					}
+				})
+				.catch((err) => {
+					console.error("获取身体指标失败:", err);
+					resolve(emptySnapshot());
+				});
+		});
 	}
 
 	private applySnapshot(snapshot: MetricsSnapshot): void {

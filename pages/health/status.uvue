@@ -37,6 +37,7 @@
 				:title="'当日HRV变化'"
 				:option-data="hrvChartOption"
 				:height="200"
+				:loading="status.statusLoading.value"
 				:show-footer="false"
 			></Chart>
 
@@ -44,6 +45,7 @@
 				:title="'训练准备度'"
 				:option-data="readinessChartOption"
 				:height="200"
+				:loading="status.readinessQuery.loading.value"
 				:show-tool="true"
 				:show-footer="false"
 				@days-change="onReadinessDaysChange"
@@ -88,7 +90,7 @@ const healthItems = computed((): HealthItem[] => {
 	const hrvValue = status.hrv.value;
 	const restingValue = status.restingHeartRate.value;
 	const hrv = hrvValue > 0 ? `${hrvValue}ms` : "-";
-	const restingHeartRate = `${restingValue}bpm`;
+	const restingHeartRate = restingValue > 0 ? `${restingValue}bpm` : "-";
 	return [
 		{ label: "心率变异性", value: hrv, trend: "up" as TrendType },
 		{
@@ -247,7 +249,7 @@ const hrvChartOption = computed((): UTSJSONObject => {
 
 // 训练准备度趋势图配置
 const readinessChartOption = computed((): UTSJSONObject => {
-	const chartData = status.readinessData.value ?? [];
+	const chartData = status.readinessQuery.data.value as DateValuePair[];
 	const fullDateData = getDateList(selectedDate.value, getDaysFromOption(readinessDays.value));
 	const dateData = fullDateData.map((date: string): string => date.slice(5));
 	const valueData = fullDateData.map((date: string): number | null => {
