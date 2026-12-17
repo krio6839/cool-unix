@@ -3,7 +3,7 @@
 	"version": "8.1.0",
 	"license": "MIT",
 	"scripts": {
-		"test:boom": "node --test tests/boom-reliability.test.mjs tests/boom-history-progress.test.mjs"
+		"test:boom": "node --test tests/boom-reliability.test.mjs tests/boom-history-progress.test.mjs tests/boom-query.test.mjs"
 	},
 	"dependencies": {
 		"echarts": "^6.0.0",

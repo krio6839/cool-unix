@@ -2,6 +2,7 @@ export * from "./tailwind";
 export * from "./comm";
 export * from "./chart";
 export * from "./time";
+export * from "./query";
 export * from "./day";
 export * from "./device";
 export * from "./file";

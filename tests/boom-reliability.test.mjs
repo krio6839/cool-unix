@@ -1060,9 +1060,9 @@ test("sleep UI keeps only the live server-backed flow and one precise diagnostic
 });
 
 test("health pages read server data and only the home card uses the live broadcast", async () => {
-	// 页面展示一律走接口；设备原始值只出现在设备测试页。首页那四张卡例外，要实时跳动。
+	// 页面展示默认走接口；例外：首页四张卡实时跳动，以及身体指标页「今天」档当前数据复用同一份设备实时值。
 	const metricsPage = await readFile("pages/health/metrics.uvue", "utf8");
-	assert.equal(metricsPage.includes("realtime."), false);
+	assert.equal(metricsPage.includes("realtime.healthCardValues"), true);
 	const statusPage = await readFile("pages/health/status.uvue", "utf8");
 	assert.equal(statusPage.includes("realtime."), false);
 	const loadPage = await readFile("pages/health/load.uvue", "utf8");

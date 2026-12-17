@@ -65,6 +65,11 @@
 			</view>
 
 			<!-- 趋势图表 -->
+			<view v-if="isMockData" class="flex flex-row justify-end mb-1">
+				<view class="mock-badge">
+					<cl-text :size="10" color="rgba(255,255,255,0.5)">模拟数据</cl-text>
+				</view>
+			</view>
 			<Chart class="mb-6"
 				:option-data="chartOption"
 				:height="200"
@@ -109,7 +114,7 @@ import type { ClTabsItem } from "@/uni_modules/cool-ui";
 // @ts-ignore
 import Chart from "@/components/chart.uvue";
 
-const { device } = useStore();
+const { device, realtime } = useStore();
 
 interface Props {
 	metric: string;
@@ -149,15 +154,37 @@ const metricItems: MetricItem[] = [
 ];
 
 const timeRanges = ref<ClTabsItem[]>([
+	{ label: "今天", value: "today" },
 	{ label: "7天", value: "7d" },
 	{ label: "30天", value: "30d" },
 	{ label: "60天", value: "60d" }
 ]);
 
-const activeTimeRange = ref<string>("7d");
+const activeTimeRange = ref<string>("today");
 
-// 当前数据一律用接口返回值（设备原始值只在设备测试页出现）。
+// 今天档的当前数据直接取首页四个基础指标同一份设备实时值；历史档仍用接口返回值。
 const currentData = computed(() => {
+	if (activeTimeRange.value == "today") {
+		const values = realtime.healthCardValues.value;
+		const metric = activeMetric.value;
+		if (metric == "heartRate") {
+			const v = values.heartRate;
+			return v == null ? "-" : `${Math.round(v)}bpm`;
+		}
+		if (metric == "restingHeartRate") {
+			const v = values.restingHeartRate;
+			return v == null ? "-" : `${Math.round(v)}bpm`;
+		}
+		if (metric == "oxygen") {
+			const v = values.oxygen;
+			return v == null ? "-" : `${v}%`;
+		}
+		if (metric == "hrv") {
+			const v = values.hrv;
+			return v == null ? "-" : `${Math.round(v)}ms`;
+		}
+		return "-";
+	}
 	if (metrics.loading.value == true) {
 		return "-";
 	}
@@ -168,23 +195,35 @@ const normalRange = computed(() => metrics.normalRange.value);
 const updateTime = computed(() => metrics.updateTime.value);
 const metricsLoading = computed(() => metrics.loading.value);
 const analysisText = computed(() => metrics.analysisText.value);
-const trendDates = computed(() => metrics.trendDates.value ?? []);
+const isMockData = computed(() => metrics.isMock.value);
+const trendDates = computed(() => {
+	const list = metrics.trendDates.value ?? [];
+	if (activeTimeRange.value != "today") {
+		return list;
+	}
+	// 今天档若返回 "YYYY-MM-DD HH:mm" 只保留时间部分，纯 "HH:mm" 原样保留。
+	return list.map((item: string) => {
+		const idx = item.indexOf(" ");
+		return idx >= 0 ? item.slice(idx + 1, idx + 6) : item;
+	});
+});
 const trendValues = computed(() => metrics.trendValues.value ?? []);
 
 
 async function fetchMetricsData() {
-	const deviceId = device.boundDeviceId;
-	if (deviceId == null || deviceId == "") {
+	const deviceId = device.boundDeviceId ?? "";
+	const range = activeTimeRange.value;
+	if (range == "today") {
+		await metrics.fetchMetricsView(deviceId, activeMetric.value, range, "", "");
+		return;
+	}
+	if (deviceId == "") {
 		console.log("设备未连接，跳过获取身体指标数据");
 		return;
 	}
-	const days = getDaysFromOption(activeTimeRange.value);
+	const days = getDaysFromOption(range);
 	const { startDate, endDate } = getDateRange(days);
-	try {
-		await metrics.fetchMetrics(deviceId, activeMetric.value, startDate, endDate);
-	} catch (err) {
-		console.error("获取身体指标失败:", err);
-	}
+	await metrics.fetchMetricsView(deviceId, activeMetric.value, range, startDate, endDate);
 }
 
 const chartOption = computed((): UTSJSONObject => {
@@ -254,5 +293,12 @@ watch(
 
 .metric-card--inactive {
 	background-color: rgba(255, 255, 255, 0.1);
+}
+
+.mock-badge {
+	padding: 2px 8px;
+	border-radius: 999px;
+	border: 1px solid #34352c;
+	background-color: rgba(255, 255, 255, 0.04);
 }
 </style>
