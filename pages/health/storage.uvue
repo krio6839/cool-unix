@@ -54,7 +54,7 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore, createAreaGradient, getDaysFromOption, createCategoryAxis, createGrid, createValueAxis } from "@/.cool";
+import { isMp, dayUts, useStore, createAreaGradient, getDaysFromOption, createCategoryAxis, createGrid, createValueAxis , getDateList } from "@/.cool";
 import type { HealthItem, TimeValuePair, DateValuePair } from "@/.cool";
 import { ref, computed, onMounted, watch } from "vue";
 import Header from "./components/header.uvue";
@@ -82,13 +82,6 @@ function fetchEnergyTrend(days: string): Promise<void> {
 	});
 }
 
-function getDateRange(endDate: string, days: number): string[] {
-	const dates: string[] = [];
-	for (let i = days - 1; i >= 0; i--) {
-		dates.push(dayUts(endDate).subtract(i, "day").format("YYYY-MM-DD"));
-	}
-	return dates;
-}
 
 function onTrendDaysChange(days: string) {
 	trendDays.value = days;
@@ -132,7 +125,7 @@ const energyChartOption = computed((): UTSJSONObject => {
 
 const bodyEnergyChartOption = computed((): UTSJSONObject => {
 	const chartData = energy.bodyEnergyChartData.value ?? [];
-	const fullDateData = getDateRange(currentDate.value, getDaysFromOption(trendDays.value));
+	const fullDateData = getDateList(currentDate.value, getDaysFromOption(trendDays.value));
 	const dateData = fullDateData.map((date: string): string => date.slice(5));
 	const valueData = fullDateData.map(
 		(date: string): number | null => {

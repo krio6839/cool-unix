@@ -54,7 +54,7 @@
 </template>
 <script lang="ts" setup>
 import { computed, ref } from "vue";
-import { dayUts, t } from "@/.cool";
+import { t, formatDateTimeSec, parseDateTimeToSec, getNowSec } from "@/.cool";
 import type { ClSelectOption } from "@/uni_modules/cool-ui";
 import type { EventPopupPayload, EventProtocolPopupProps } from "./types";
 const show = defineModel("show", { default: false });
@@ -66,25 +66,17 @@ const emit = defineEmits<{
 }>();
 const type = ref(1);
 const timeFormat = "YYYY-MM-DD HH:mm:ss";
-function formatPickerTime(sec: number): string {
-	return dayUts(new Date(sec * 1000)).format(timeFormat);
-}
-function toUnixSec(value: string): number {
-	if (value == "") return 0;
-	const ms = dayUts(value).valueOf();
-	return Number.isNaN(ms) ? 0 : Math.floor(ms / 1000);
-}
-const nowSec = Math.floor(Date.now() / 1000);
+const nowSec = getNowSec();
 const timeRange = ref<string[]>([
-	formatPickerTime(nowSec - 24 * 60 * 60),
-	formatPickerTime(nowSec)
+	formatDateTimeSec(nowSec - 24 * 60 * 60),
+	formatDateTimeSec(nowSec)
 ]);
 const maxCount = ref("30");
 const formError = ref("");
 const rangeSecText = computed<string>(() => {
 	if (timeRange.value.length < 2) return t("协议秒") + "：-";
-	const startSec = toUnixSec(timeRange.value[0]);
-	const endSec = toUnixSec(timeRange.value[1]);
+	const startSec = parseDateTimeToSec(timeRange.value[0]);
+	const endSec = parseDateTimeToSec(timeRange.value[1]);
 	return `${t("协议秒")}: ${startSec > 0 ? startSec : "-"} ~ ${endSec > 0 ? endSec : "-"}`;
 });
 const typeOptions: ClSelectOption[] = [
@@ -99,8 +91,8 @@ function submitEvent(): void {
 			formError.value = t("请选择开始和结束时间");
 			return;
 		}
-		startSec = toUnixSec(timeRange.value[0]);
-		endSec = toUnixSec(timeRange.value[1]);
+		startSec = parseDateTimeToSec(timeRange.value[0]);
+		endSec = parseDateTimeToSec(timeRange.value[1]);
 		if (startSec <= 0 || endSec <= startSec) {
 			formError.value = t("结束时间必须晚于开始时间");
 			return;

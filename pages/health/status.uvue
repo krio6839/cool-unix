@@ -53,7 +53,7 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore, getDaysFromOption, createCategoryAxis, createGrid, createValueAxis } from "@/.cool";
+import { isMp, dayUts, useStore, getDaysFromOption, createCategoryAxis, createGrid, createValueAxis , getDateList } from "@/.cool";
 import type { TrendType, TimeValuePair, DateValuePair, HealthItem } from "@/.cool";
 import { ref, computed, onMounted, watch } from "vue";
 import Header from "./components/header.uvue";
@@ -77,13 +77,6 @@ async function fetchReadinessData(days: string) {
 	await status.fetchReadiness(device.boundDeviceId, startDate, endDate);
 }
 
-function getDateRange(endDate: string, days: number): string[] {
-	const dates: string[] = [];
-	for (let i = days - 1; i >= 0; i--) {
-		dates.push(dayUts(endDate).subtract(i, "day").format("YYYY-MM-DD"));
-	}
-	return dates;
-}
 
 function onReadinessDaysChange(days: string) {
 	readinessDays.value = days;
@@ -255,7 +248,7 @@ const hrvChartOption = computed((): UTSJSONObject => {
 // 训练准备度趋势图配置
 const readinessChartOption = computed((): UTSJSONObject => {
 	const chartData = status.readinessData.value ?? [];
-	const fullDateData = getDateRange(selectedDate.value, getDaysFromOption(readinessDays.value));
+	const fullDateData = getDateList(selectedDate.value, getDaysFromOption(readinessDays.value));
 	const dateData = fullDateData.map((date: string): string => date.slice(5));
 	const valueData = fullDateData.map((date: string): number | null => {
 		const item = chartData.find((chartItem: DateValuePair): boolean => {

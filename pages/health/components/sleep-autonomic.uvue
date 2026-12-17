@@ -89,6 +89,7 @@
 
 <script lang="ts" setup>
 import { ref, computed } from "vue";
+import { formatDurationMinutes } from "@/.cool";
 
 type AutonomicState = "parasympathetic" | "sympathetic" | "transition";
 
@@ -122,6 +123,11 @@ const timeTicks: string[] = ["23:00", "01:00", "03:00", "05:00", "07:00"];
 // 默认选中 03:10 - 04:00 交感神经主导段，与设计稿一致。
 const selectedIndex = ref<number>(2);
 
+// 模板只能调用组件内函数，不能直接调用从外部导入的工具函数，这里包一层。
+function formatDuration(minutes: number): string {
+	return formatDurationMinutes(minutes);
+}
+
 function stateColor(state: AutonomicState): string {
 	if (state == "parasympathetic") {
 		return "#3B82F6";
@@ -132,17 +138,6 @@ function stateColor(state: AutonomicState): string {
 	return "#6B7280";
 }
 
-function formatDuration(minutes: number): string {
-	const hours = Math.floor(minutes / 60);
-	const mins = minutes % 60;
-	if (hours > 0 && mins > 0) {
-		return `${hours}小时${mins}分`;
-	}
-	if (hours > 0) {
-		return `${hours}小时`;
-	}
-	return `${mins}分钟`;
-}
 
 function segmentWidth(item: AutonomicSegment, total: number): string {
 	if (total <= 0) {
@@ -186,7 +181,7 @@ const summaryItems = computed((): SummaryItem[] => {
 			state: state,
 			label: label,
 			color: stateColor(state),
-			durationText: formatDuration(minutes)
+			durationText: formatDurationMinutes(minutes)
 		});
 	});
 	return items;

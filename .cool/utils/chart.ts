@@ -264,7 +264,8 @@ export function getDaysFromOption(option: string): number {
 	return 7;
 }
 
-function getDateRangeList(endDate: string, days: number): string[] {
+/** 生成截止 endDate 的最近 days 天日期列表（升序 YYYY-MM-DD） */
+export function getDateList(endDate: string, days: number): string[] {
 	const dates: string[] = [];
 	for (let i = days - 1; i >= 0; i--) {
 		dates.push(dayUts(endDate).subtract(i, "day").format("YYYY-MM-DD"));
@@ -274,7 +275,7 @@ function getDateRangeList(endDate: string, days: number): string[] {
 
 /** 趋势图 x 轴日期标签（MM-DD） */
 export function getDateAxisData(endDate: string, days: number): string[] {
-	return getDateRangeList(endDate, days).map((date: string): string => date.slice(5));
+	return getDateList(endDate, days).map((date: string): string => date.slice(5));
 }
 
 /** 按日期把趋势数据对齐成 x 轴顺序的数值数组，缺失为 null */
@@ -283,7 +284,7 @@ export function getDateValueData(
 	endDate: string,
 	days: number
 ): (number | null)[] {
-	return getDateRangeList(endDate, days).map((date: string): number | null => {
+	return getDateList(endDate, days).map((date: string): number | null => {
 		const item = chartData.find((chartItem: DateValuePair): boolean => {
 			return chartItem.date == date;
 		});

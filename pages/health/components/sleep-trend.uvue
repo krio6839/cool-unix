@@ -85,7 +85,7 @@
 import { ref, computed, watch } from "vue";
 import Chart from "@/components/chart.uvue";
 import type { ClTabsItem } from "@/uni_modules/cool-ui";
-import { dayUts, useStore, createGrid, getDaysFromOption, createValueAxis } from "@/.cool";
+import { dayUts, useStore, createGrid, getDaysFromOption, createValueAxis , timeToMinutesFrom24, getWakeMinutesAfterBedtime } from "@/.cool";
 
 const { device, sleep } = useStore();
 
@@ -274,34 +274,7 @@ const sleepDurationChartOption = computed((): UTSJSONObject => {
 	return option;
 });
 
-function timeToMinutesFrom24(time: string): number {
-	if (time === "") {
-		return 0;
-	}
 
-	const parts = time.split(":");
-	if (parts.length < 2) {
-		return 0;
-	}
-	const hours = parseInt(parts[0]);
-	const minutes = parseInt(parts[1]);
-	const min = (hours - 12) * 60 + minutes;
-	if (min < 0) {
-		return 1440 + min;
-	}
-	return min;
-}
-
-function getWakeMinutesAfterBedtime(bedtime: string, wakeTime: string): number {
-	const bedMinutes = timeToMinutesFrom24(bedtime);
-	let wakeMinutes = timeToMinutesFrom24(wakeTime);
-
-	if (wakeMinutes < bedMinutes) {
-		wakeMinutes += 1440;
-	}
-
-	return wakeMinutes;
-}
 
 const sleepRegularityChartOption = computed((): UTSJSONObject => {
 	const mode = sleep.sleepModeData.value;

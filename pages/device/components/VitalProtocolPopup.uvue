@@ -58,7 +58,7 @@
 </template>
 <script lang="ts" setup>
 import { computed, ref } from "vue";
-import { dayUts, t } from "@/.cool";
+import { t, formatDateTimeSec, parseDateTimeToSec, getNowSec } from "@/.cool";
 import type { ClSelectOption } from "@/uni_modules/cool-ui";
 // `VitalPopupText` 本文件从不直呼其名（只在模板里读 `props.vitalText.*`），所以静态扫「未使用导入」会
 // 把它当成死代码——但 UTS 生成的 props 字段是 `vitalText: VitalPopupText`，需要这里显式引入这个类型，
@@ -72,18 +72,10 @@ const emit = defineEmits<{
 	(e: "stop"): void;
 }>();
 const timeFormat = "YYYY-MM-DD HH:mm:ss";
-function formatPickerTime(sec: number): string {
-	return dayUts(new Date(sec * 1000)).format(timeFormat);
-}
-function toUnixSec(value: string): number {
-	if (value == "") return 0;
-	const ms = dayUts(value).valueOf();
-	return Number.isNaN(ms) ? 0 : Math.floor(ms / 1000);
-}
-const startTime = ref(formatPickerTime(Math.floor(Date.now() / 1000) - 5 * 60));
+const startTime = ref(formatDateTimeSec(getNowSec() - 5 * 60));
 const formError = ref("");
 const startSecText = computed<string>(() => {
-	const sec = toUnixSec(startTime.value);
+	const sec = parseDateTimeToSec(startTime.value);
 	return sec > 0 ? sec.toString() : "-";
 });
 /**
@@ -103,7 +95,7 @@ const minutesOptions: ClSelectOption[] = [
 	{ label: t("5 分钟"), value: 5 }
 ];
 function submitVital(): void {
-	const startSec = toUnixSec(startTime.value);
+	const startSec = parseDateTimeToSec(startTime.value);
 	if (startSec <= 0) {
 		formError.value = t("请选择有效的起始时间");
 		return;

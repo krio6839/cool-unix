@@ -91,7 +91,7 @@
 </template>
 
 <script lang="ts" setup>
-import { isMp, dayUts, useStore, createAreaGradient, createGrid, getDaysFromOption, createCategoryAxis, createValueAxis } from "@/.cool";
+import { isMp, dayUts, useStore, createAreaGradient, createGrid, getDaysFromOption, createCategoryAxis, createValueAxis , getDateList } from "@/.cool";
 import { ref, computed, onMounted } from "vue";
 import type { TsbReferenceItem } from "./types";
 import type { ClTabsItem } from "@/uni_modules/cool-ui";
@@ -131,19 +131,12 @@ async function fetchRecoveryTrend(days: string) {
 	await recovery.fetchTrend(device.boundDeviceId, startDate, endDate);
 }
 
-function getDateRange(endDate: string, days: number): string[] {
-	const dates: string[] = [];
-	for (let i = days - 1; i >= 0; i--) {
-		dates.push(dayUts(endDate).subtract(i, "day").format("YYYY-MM-DD"));
-	}
-	return dates;
-}
 
 const chartOption = computed((): UTSJSONObject => {
 	const atlData = recovery.atlTrendData.value ?? [];
 	const ctlData = recovery.ctlTrendData.value ?? [];
 	const dates = recovery.trendDates.value ?? [];
-	const fullDateData = getDateRange(
+	const fullDateData = getDateList(
 		dayUts().format("YYYY-MM-DD"),
 		getDaysFromOption(currentTimeRange.value)
 	);

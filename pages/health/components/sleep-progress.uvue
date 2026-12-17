@@ -116,7 +116,7 @@
 
 <script lang="ts" setup>
 import { ref, computed } from "vue";
-import { useStore, isEmpty, isNumber } from "@/.cool";
+import { useStore, isEmpty, isNumber, parseTimeToMinutes, minutesToClockTime, normalizeHmsTime } from "@/.cool";
 
 const { sleep } = useStore();
 
@@ -125,27 +125,7 @@ const selectTimeRef = ref<ClSelectTimeComponentPublicInstance | null>(null);
 const selectedTime = ref<string>("07:30:00");
 const selectedTimeText = computed(() => selectedTime.value.slice(0, 5));
 
-function parseTimeToMinutes(timeStr: string): number {
-	if (isEmpty(timeStr)) {
-		return NaN;
-	}
-	const parts = timeStr.split(":");
-	if (parts.length < 2) {
-		return NaN;
-	}
-	const hours = parseInt(parts[0], 10);
-	const minutes = parseInt(parts[1], 10);
-	return hours * 60 + minutes;
-}
 
-function minutesToTime(minutes: number): string {
-	if (!isNumber(minutes)) {
-		return "--";
-	}
-	const hours = Math.floor(minutes / 60) % 24;
-	const mins = minutes % 60;
-	return `${hours.toString().padStart(2, "0")}:${mins.toString().padStart(2, "0")}`;
-}
 
 function timeToPosition(timeStr: string): number {
 	if (isEmpty(timeStr) || timeStr.includes("NaN")) {
@@ -163,21 +143,9 @@ function timeToPosition(timeStr: string): number {
 	return (hoursFromNoon / 24) * 100;
 }
 
-function parseSuggestedSleepTime(timeStr: string): number {
-	if (isEmpty(timeStr)) {
-		return NaN;
-	}
-	const parts = timeStr.split(":");
-	if (parts.length < 2) {
-		return NaN;
-	}
-	const hours = parseInt(parts[0], 10);
-	const minutes = parseInt(parts[1], 10);
-	return hours * 60 + minutes;
-}
 
 const calculatedSleepTime = computed(() => {
-	const sleepDurationMinutes = parseSuggestedSleepTime(sleep.suggestedSleepDuration.value);
+	const sleepDurationMinutes = parseTimeToMinutes(sleep.suggestedSleepDuration.value);
 
 	// 无数据时直接返回占位，避免污染后续计算链
 	if (!isNumber(sleepDurationMinutes)) {
@@ -192,7 +160,7 @@ const calculatedSleepTime = computed(() => {
 		sleepTimeMinutes += 24 * 60;
 	}
 
-	return minutesToTime(sleepTimeMinutes);
+	return minutesToClockTime(sleepTimeMinutes);
 });
 
 const calculatedRelaxTime = computed(() => {
@@ -205,7 +173,7 @@ const calculatedRelaxTime = computed(() => {
 		relaxTimeMinutes += 24 * 60;
 	}
 
-	return minutesToTime(relaxTimeMinutes);
+	return minutesToClockTime(relaxTimeMinutes);
 });
 
 const sleepStartPercent = computed(() => {
@@ -260,9 +228,7 @@ function handleWakeUpTimeClick() {
 }
 
 function handleTimeChange(value: string) {
-	const parts = value.split(":");
-	selectedTime.value =
-		parts.length >= 3 ? value : parts.length == 2 ? `${value}:00` : "07:30:00";
+	selectedTime.value = normalizeHmsTime(value, "07:30:00");
 	emit("timeChange", selectedTime.value.slice(0, 5));
 }
 </script>

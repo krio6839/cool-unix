@@ -227,7 +227,7 @@ import {
 	formatRealtimeMetric,
 	t,
 	useStore
-} from "@/.cool";
+, formatDateTimeSec } from "@/.cool";
 import type {
 	VibrationResult,
 	VibrationSpec,
@@ -1056,14 +1056,11 @@ function exportVitalHistoryCsv(): void {
 	}
 }
 
-function formatEventPickerTime(sec: number): string {
-	return dayUts(new Date(sec * 1000)).format("YYYY-MM-DD HH:mm:ss");
-}
 
 function syncEventWindowSec(startSec: number, endSec: number): void {
 	formStartSec.value = startSec.toString();
 	formEndSec.value = endSec.toString();
-	formEventRange.value = [formatEventPickerTime(startSec), formatEventPickerTime(endSec)];
+	formEventRange.value = [formatDateTimeSec(startSec), formatDateTimeSec(endSec)];
 }
 
 function setEventWindowMinutes(minutes: number): void {

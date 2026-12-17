@@ -593,7 +593,7 @@ test("protocol popups select human-readable time and submit Unix seconds", async
 	for (const name of ["VitalProtocolPopup", "EventProtocolPopup"]) {
 		const source = await readFile(`pages/device/components/${name}.uvue`, "utf8");
 		assert.equal(source.includes('type="second"'), true, `${name}: second picker`);
-		assert.equal(source.includes("toUnixSec"), true, `${name}: Unix-second conversion`);
+		assert.equal(source.includes("parseDateTimeToSec"), true, `${name}: Unix-second conversion`);
 		assert.equal(source.includes("时间戳')"), false, `${name}: no manual timestamp input`);
 	}
 });
