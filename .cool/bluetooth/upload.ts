@@ -116,7 +116,9 @@ export class BluetoothUploader {
 						hr: item.hr,
 						spo2: item.spo2,
 						ppi: item.ppi,
-						activity: item.activity
+						activity: item.activity,
+						steps: item.steps,
+						calorie: item.calorie
 					});
 					uploadedIds.push(item.id);
 				}

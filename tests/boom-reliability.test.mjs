@@ -662,11 +662,14 @@ test("a valid all-zero broadcast second enters the PPI upload queue with activit
 test("the stored activity of each second is what gets uploaded", async (t) => {
 	const r = await createRuntime(t);
 	r.db.exec(
-		"INSERT INTO broadcast_data (id,timestamp,hr,spo2,ppi,activity,uploaded) VALUES ('1',1,60,980,1000,3,0),('2',2,61,981,1001,6,0)"
+		"INSERT INTO broadcast_data (id,timestamp,hr,spo2,ppi,activity,steps_everyday,calorie_everyday,uploaded) VALUES ('1',1,60,980,1000,3,120,3450,0),('2',2,61,981,1001,6,180,5200,0)"
 	);
 	assert.equal(await r.uploader.uploadPpiData(), true);
 	const post = r.posts.find((item) => item.url.indexOf("/ppi") >= 0);
 	assert.deepEqual(post.data.datas.map((item) => item.activity), [3, 6]);
+	// 步数/卡路里是当日累计值，逐秒上报时原样随每秒带出，口径同 spo2/ppi。
+	assert.deepEqual(post.data.datas.map((item) => item.steps), [120, 180]);
+	assert.deepEqual(post.data.datas.map((item) => item.calorie), [3450, 5200]);
 });
 
 test("a stale broadcast_data schema without activity is dropped instead of migrated", async (t) => {

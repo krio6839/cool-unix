@@ -173,7 +173,9 @@ export class BluetoothDataManager {
 			spo2: parseInt(row[3] as string),
 			ppi: parseInt(row[4] as string),
 			activity: parseInt(row[5] as string),
-			uploaded: parseInt(row[6] as string) == 1
+			uploaded: parseInt(row[6] as string) == 1,
+			steps: parseInt(row[7] as string),
+			calorie: parseInt(row[8] as string)
 		} as PpiData;
 	}
 
@@ -332,7 +334,7 @@ export class BluetoothDataManager {
 	 */
 	async getLatestPpiData(): Promise<PpiData | null> {
 		const sql =
-			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded FROM broadcast_data ORDER BY timestamp DESC LIMIT 1";
+			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded, steps_everyday, calorie_everyday FROM broadcast_data ORDER BY timestamp DESC LIMIT 1";
 		const result = await this.query(sql);
 		if (result == null || result.rows.length == 0) {
 			return null;
@@ -347,7 +349,7 @@ export class BluetoothDataManager {
 	async getRecentPpiData(limit: number): Promise<PpiData[]> {
 		const safeLimit = limit <= 0 ? 10 : limit;
 		const sql =
-			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded FROM broadcast_data ORDER BY timestamp DESC LIMIT " +
+			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded, steps_everyday, calorie_everyday FROM broadcast_data ORDER BY timestamp DESC LIMIT " +
 			safeLimit.toString();
 		const result = await this.query(sql);
 		if (result == null) {
@@ -365,7 +367,7 @@ export class BluetoothDataManager {
 		const safeLimit = limit <= 0 ? 10 : limit;
 		const uploadedValue = uploaded == true ? 1 : 0;
 		const sql =
-			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded FROM broadcast_data WHERE uploaded = " +
+			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded, steps_everyday, calorie_everyday FROM broadcast_data WHERE uploaded = " +
 			uploadedValue.toString() +
 			" ORDER BY timestamp DESC LIMIT " +
 			safeLimit.toString();
@@ -389,7 +391,7 @@ export class BluetoothDataManager {
 		let where = "uploaded = 0";
 		if (maxTimestamp != null) where += " AND timestamp <= " + maxTimestamp.toString();
 		const sql =
-			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded FROM broadcast_data WHERE " +
+			"SELECT id, timestamp, hr, spo2, ppi, activity, uploaded, steps_everyday, calorie_everyday FROM broadcast_data WHERE " +
 			where +
 			" ORDER BY timestamp ASC LIMIT " +
 			PPI_UPLOAD_PAGE_SIZE;

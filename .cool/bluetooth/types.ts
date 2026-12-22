@@ -34,6 +34,10 @@ export type PpiData = {
 	spo2: number;
 	ppi: number;
 	activity: number;
+	/** 当日累计步数，设备原始值 */
+	steps: number;
+	/** 当日累计卡路里，设备原始值（×100） */
+	calorie: number;
 	uploaded: boolean;
 };
 
@@ -119,6 +123,10 @@ export type PpiDataItem = {
 	spo2: number;
 	ppi: number;
 	activity: number;
+	/** 当日累计步数，设备原始值 */
+	steps: number;
+	/** 当日累计卡路里，设备原始值（×100） */
+	calorie: number;
 };
 
 /**
