@@ -22,17 +22,53 @@ export type SleepModeApiResponse = {
 	avgWakeTime: string;
 };
 
-export type AutonomicState = "parasympathetic" | "sympathetic" | "transition";
-
-export type AutonomicSegment = {
-	id: number;
-	start: string;
-	end: string;
-	state: AutonomicState;
-	label: string;
-	duration: number; // 分钟
+export type StructureTimeBase = {
+	recordStart: string;
+	timezone: string | null;
+	durationMin: number;
 };
 
-export type SleepAutonomicApiResponse = {
-	segments: AutonomicSegment[];
+export type StructureSummary = {
+	restorativeSleepMin: number | null;
+	parasympatheticH: number | null;
+	stepMin: number | null;
+	validWindowCount: number;
+	invalidWindowCount: number;
+	stateMinutes: UTSJSONObject | null;
+	statePct: UTSJSONObject | null;
+	parasympatheticEpisodeCount: number | null;
+	parasympatheticMaxMin: number | null;
+};
+
+export type StructureCurvePoint = {
+	tMin: number;
+	lfHf: number | null;
+	lfHfSmooth: number | null;
+	state: string;
+};
+
+export type StructureSegment = {
+	id: number;
+	state: string;
+	startMin: number;
+	endMin: number;
+	durationMin: number;
+	windowCount: number;
+	lfHfMedian: number | null;
+};
+
+export type NightStructure = {
+	date: string;
+	timeBase: StructureTimeBase;
+	summary: StructureSummary;
+	curve: StructureCurvePoint[];
+	segments: StructureSegment[];
+};
+
+export type RecoveryStatusData = {
+	asOf: string | null;
+	stale: boolean;
+	sleepStart: string | null;
+	tsleepH: number | null;
+	structure: NightStructure | null;
 };

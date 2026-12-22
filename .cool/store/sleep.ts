@@ -1,106 +1,11 @@
 import { ref } from "vue";
 import { request } from "../service";
-import { getErrorMessage, isArray, isNull, isObject, parse, minutesToClockTime, parseTimeToMinutes, isNumber } from "../utils";
-import type { SleepStatusApiResponse, SleepModeApiResponse, AutonomicState, AutonomicSegment, SleepDateValuePair } from "../types/sleep";
+import { getErrorMessage, isArray, isNull, isObject, parse, CachedQuery } from "../utils";
+import type { SleepStatusApiResponse, SleepModeApiResponse, NightStructure, RecoveryStatusData } from "../types/sleep";
 import type { TimeValuePair, DateValuePair } from "../types/common";
 
-function autonomicLabel(state: AutonomicState): string {
-	if (state == "parasympathetic") {
-		return "副交感神经主导";
-	}
-	if (state == "sympathetic") {
-		return "交感神经主导";
-	}
-	return "转换阶段";
-}
-
-function findSleepTime(list: SleepDateValuePair[], date: string): string {
-	for (let i = 0; i < list.length; i++) {
-		if (list[i].date == date) {
-			return list[i].value;
-		}
-	}
-	return "";
-}
-
-type AutonomicWindow = {
-	startMinutes: number;
-	totalMinutes: number;
-};
-
-/** 按真实入睡/醒来时间计算窗口；缺失或异常时退回 23:00 - 07:00（480 分钟） */
-function resolveAutonomicWindow(bedtime: string, wakeTime: string): AutonomicWindow {
-	let start = parseTimeToMinutes(bedtime);
-	let wake = parseTimeToMinutes(wakeTime);
-	if (!isNumber(start) || !isNumber(wake)) {
-		return { startMinutes: 23 * 60, totalMinutes: 8 * 60 };
-	}
-	if (wake <= start) {
-		wake += 24 * 60;
-	}
-	const total = wake - start;
-	if (total < 120 || total > 16 * 60) {
-		return { startMinutes: 23 * 60, totalMinutes: 8 * 60 };
-	}
-	return { startMinutes: start, totalMinutes: total };
-}
-
-/**
- * 模拟后端夜间自主神经接口：在真实睡眠窗口内随机生成分段状态。
- * 接口就绪后由真实 request 替换，组件无需改动。
- */
-function buildMockAutonomic(startMinutes: number, totalMinutes: number): AutonomicSegment[] {
-	// 窗口为真实入睡/醒来时间；随机 4 或 5 个主段（副交感/交感交替），主段间穿插短暂转换阶段。
-	const mainCount = 4 + Math.floor(Math.random() * 2);
-	const rawStates: AutonomicState[] = [];
-	const rawDurations: number[] = [];
-
-	for (let i = 0; i < mainCount; i++) {
-		let state: AutonomicState = "parasympathetic";
-		let duration = 80 + Math.floor(Math.random() * 70);
-		if (i % 2 == 1) {
-			state = "sympathetic";
-			duration = 35 + Math.floor(Math.random() * 35);
-		}
-		rawStates.push(state);
-		rawDurations.push(duration);
-		if (i < mainCount - 1) {
-			rawStates.push("transition");
-			rawDurations.push(8 + Math.floor(Math.random() * 8));
-		}
-	}
-
-	let rawTotal = 0;
-	for (let i = 0; i < rawDurations.length; i++) {
-		rawTotal += rawDurations[i];
-	}
-
-	const segments: AutonomicSegment[] = [];
-	let cursor = startMinutes;
-	let used = 0;
-	for (let i = 0; i < rawStates.length; i++) {
-		let duration = 0;
-		if (i == rawStates.length - 1) {
-			duration = totalMinutes - used;
-		} else {
-			duration = Math.max(5, Math.floor(rawDurations[i] / rawTotal * totalMinutes));
-		}
-		if (duration < 1) {
-			duration = 1;
-		}
-		const state = rawStates[i];
-		segments.push({
-			id: i + 1,
-			start: minutesToClockTime(cursor),
-			end: minutesToClockTime(cursor + duration),
-			state: state,
-			label: autonomicLabel(state),
-			duration: duration
-		});
-		cursor += duration;
-		used += duration;
-	}
-	return segments;
+function emptyRecoveryStatus(): RecoveryStatusData {
+	return { asOf: null, stale: true, sleepStart: null, tsleepH: null, structure: null };
 }
 
 export class Sleep {
@@ -118,8 +23,12 @@ export class Sleep {
 	sleepOxygenData = ref<TimeValuePair[]>([]);
 	sleepTrendData = ref<DateValuePair[]>([]);
 	sleepModeData = ref<SleepModeApiResponse | null>(null);
-	autonomicSegments = ref<AutonomicSegment[]>([]);
+	autonomicStructure = ref<NightStructure | null>(null);
+	autonomicSleepStart = ref<string>("");
+	autonomicTsleepH = ref<number | null>(null);
 	autonomicLoading = ref<boolean>(false);
+
+	private autonomicQuery: CachedQuery = new CachedQuery(60 * 1000);
 
 	fetchStatus(deviceId: string, date?: string): Promise<void> {
 		return new Promise((resolve, reject) => {
@@ -206,48 +115,55 @@ export class Sleep {
 		});
 	}
 
-	/**
-	 * 模拟后端接口：在当天真实睡眠时间范围内随机生成夜间自主神经分段。
-	 * 睡眠起止时间取 sleep_mode（优先复用已加载数据，否则单独请求当天）；当前为模拟数据，接口就绪后替换为真实请求。
-	 */
+	/** 夜间自主神经状态：取 recovery_status 返回的 structure（夜间结构分段/汇总）。 */
 	async fetchAutonomic(deviceId: string, date: string): Promise<void> {
-		this.autonomicLoading.value = true;
-		let bedtime = "";
-		let wakeTime = "";
-		const mode = this.sleepModeData.value;
-		if (mode != null) {
-			bedtime = findSleepTime(mode.bedtimes, date);
-			wakeTime = findSleepTime(mode.wakeTimes, date);
-		}
-		if ((bedtime == "" || wakeTime == "") && deviceId != "") {
-			try {
-				const res = await request({
-					url: `/devices/${deviceId}/sleep_mode`,
-					method: "GET",
-					data: { startDate: date, endDate: date } as UTSJSONObject
-				});
-				if (res != null && isObject(res)) {
-					const modeData = parse<SleepModeApiResponse>(res)!;
-					const b = findSleepTime(modeData.bedtimes, date);
-					const w = findSleepTime(modeData.wakeTimes, date);
-					if (b != "") {
-						bedtime = b;
-					}
-					if (w != "") {
-						wakeTime = w;
-					}
+		const key = "recoveryStatus|" + date;
+		try {
+			await this.autonomicQuery.run(
+				key,
+				() => this.requestRecoveryStatus(deviceId, date),
+				(data: any) => {
+					const statusData = data as RecoveryStatusData;
+					this.autonomicStructure.value = statusData.structure;
+					this.autonomicSleepStart.value = statusData.sleepStart ?? "";
+					this.autonomicTsleepH.value = statusData.tsleepH;
+				},
+				() => {
+					this.autonomicStructure.value = null;
+					this.autonomicSleepStart.value = "";
+					this.autonomicTsleepH.value = null;
+				},
+				(loading: boolean) => {
+					this.autonomicLoading.value = loading;
 				}
-			} catch (err) {
-				console.warn("获取睡眠起止时间失败，夜间自主神经退回默认时段:", err);
-			}
+			);
+		} catch (err) {
+			console.error("获取夜间自主神经状态失败:", err);
 		}
-		const timeWindow = resolveAutonomicWindow(bedtime, wakeTime);
-		await new Promise<void>((resolve) => {
-			setTimeout(() => {
-				this.autonomicSegments.value = buildMockAutonomic(timeWindow.startMinutes, timeWindow.totalMinutes);
-				this.autonomicLoading.value = false;
-				resolve();
-			}, 260);
+	}
+
+	private requestRecoveryStatus(deviceId: string, date: string): Promise<any> {
+		return new Promise((resolve, reject) => {
+			const params: UTSJSONObject = {};
+			if (date != "") {
+				params["date"] = date;
+			}
+			request({
+				url: `/devices/${deviceId}/recovery_status`,
+				method: "GET",
+				data: params
+			})
+				.then((res) => {
+					if (res != null && isObject(res)) {
+						resolve(parse<RecoveryStatusData>(res)!);
+					} else {
+						resolve(emptyRecoveryStatus());
+					}
+				})
+				.catch((err) => {
+					console.error("获取恢复状态失败:", err);
+					reject(getErrorMessage(err, "请求失败"));
+				});
 		});
 	}
 
