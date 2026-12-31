@@ -134,7 +134,7 @@ export class Device {
 	//#endif
 
 	constructor() {
-		// 先建 state / biometric：loadSavedData 依赖它们
+		// 先建 state / biometric / profile：其他模块的构造依赖它们
 		this.state = new DeviceState(this);
 		this.biometric = new DeviceBiometric(this);
 		this.presence = new DevicePresence(this);
@@ -182,11 +182,8 @@ export class Device {
 		return this.gattLock.getName();
 	}
 
-	/** 启动时从 storage 恢复佩戴位置 + 设备档案 + 绑定设备 ID */
+	/** 启动时从 storage 恢复绑定设备 ID */
 	loadSavedData(): void {
-		this.biometric.loadSaved();
-		this.profile.loadSaved();
-
 		const id = storage.get(KEY_BOUND_DEVICE_ID) as string | null;
 		if (this.boundDeviceId == "" && id != null && id != "") {
 			this.boundDeviceId = id;
@@ -246,6 +243,8 @@ export class Device {
 		this.bindBaselineAppliedFor = "";
 		// 设备删了，佩戴位置缓存也一起清：下次绑定从设备值重新读。
 		this.biometric.clear();
+		// 固件版本 / 设备编号同理：不落盘，删设备就清空，重新绑定后再读。
+		this.profile.clear();
 		this.health.reset();
 		storage.remove(KEY_BOUND_DEVICE_ID);
 		storage.remove(KEY_BOUND_DEVICE_NAME);

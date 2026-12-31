@@ -1,6 +1,6 @@
-/** 生物识别：读写 0x35/0x36，持久化佩戴位置。 */
+/** 生物识别：读写 0x35/0x36，佩戴位置随整包一起，只放内存。 */
 import { ref } from "vue";
-import { sleepTimeout, storage } from "../../utils";
+import { sleepTimeout } from "../../utils";
 import { t } from "../../locale";
 import { logger } from "../../service/logger";
 import { PPG_POSITION_OPTIONS } from "../../bluetooth/boom-constants";
@@ -14,8 +14,6 @@ export type WearLocationOption = PpgPositionOption;
 
 /** 与协议默认一致（0=手腕）；仅用于「从未读到设备值」时的兜底 */
 export const DEFAULT_WEAR_LOCATION: WearLocation = 0;
-
-export const KEY_WEAR_LOCATION = "device_wear_location";
 
 export function isValidWearLocation(value: number): boolean {
 	for (let i = 0; i < PPG_POSITION_OPTIONS.length; i++) {
@@ -154,7 +152,7 @@ export async function waitBiometricResponse(
  * 生物识别配置（0x35/0x36）与佩戴位置的唯一归属。
  *
  * 佩戴位置只是 `VitalBiometric` 的一个字段，单独建类会把整包语义割裂，所以按「整包」建模：
- * 读回完整结构、改字段、再整包写回。本地只缓存位置一个值（storage），完整结构永远从设备拿。
+ * 读回完整结构、改字段、再整包写回。整包只放内存，缺值就从设备读。
  */
 export class DeviceBiometric {
 	private device: Device;
@@ -177,15 +175,6 @@ export class DeviceBiometric {
 		this.device = device;
 	}
 
-	/** 启动时从 storage 恢复本地镜像 */
-	loadSaved(): void {
-		const saved = storage.get(KEY_WEAR_LOCATION);
-		if (saved != null) {
-			this.currentWearLocation = normalizeWearLocation(saved);
-			storage.set(KEY_WEAR_LOCATION, this.currentWearLocation, 0);
-		}
-	}
-
 	/** 删除设备：缓存一起清，下次绑定从设备值重新读 */
 	clear(): void {
 		this.info.value = null;
@@ -193,7 +182,6 @@ export class DeviceBiometric {
 		this.infoReceivedAt.value = 0;
 		this.currentWearLocation = DEFAULT_WEAR_LOCATION;
 		this.pendingWearLocation = null;
-		storage.remove(KEY_WEAR_LOCATION);
 	}
 
 	/**
@@ -215,7 +203,6 @@ export class DeviceBiometric {
 		this.infoReceivedAt.value = Date.now();
 		if (isValidWearLocation(info.ppgPosition)) {
 			this.currentWearLocation = info.ppgPosition;
-			storage.set(KEY_WEAR_LOCATION, info.ppgPosition, 0);
 		}
 		this.device.touchState();
 	}
@@ -239,11 +226,10 @@ export class DeviceBiometric {
 				bhr: this.info.value.bhr
 			};
 		}
-		storage.set(KEY_WEAR_LOCATION, normalized, 0);
 		this.device.touchState();
 	}
 
-	/** 配对页选择：设备未连接，只落本地 + 记待发 */
+	/** 配对页选择：设备未连接，只落内存 + 记待发 */
 	queue(location: WearLocation): void {
 		this.cache(location);
 		this.pendingWearLocation = this.currentWearLocation;

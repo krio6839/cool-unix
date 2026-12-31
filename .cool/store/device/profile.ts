@@ -1,16 +1,15 @@
-/** 设备档案：固件版本 / 设备编号，读一次后持久化。 */
+/** 设备档案：固件版本 / 设备编号，只在内存里，缺值就向设备读。 */
 import { ref } from "vue";
-import { sleepTimeout, storage } from "../../utils";
+import { sleepTimeout } from "../../utils";
 import { logger } from "../../service/logger";
-import { KEY_DEVICE_FIRMWARE, KEY_DEVICE_NUMBER } from "./types/device-constants";
 import type { FirmwareVersion } from "../../bluetooth";
 import type { Device } from "./index";
 
 /**
  * 设备档案：固件版本、设备编号这类「静态设备信息」的唯一归属。
  *
- * 这些值不会随使用变化，读到就持久化，下次启动先用缓存；
- * 连接后由 device-tick 判断缺值再补读。
+ * 不落 storage：设备刷了固件版本就变了，缓存会把旧版本一直顶在界面上。
+ * 和生物识别一样只放内存，启动/删设备后为空，连接后由 device-tick 判断缺值再读。
  */
 export class DeviceProfile {
 	private device: Device;
@@ -22,45 +21,20 @@ export class DeviceProfile {
 		this.device = device;
 	}
 
-	loadSaved(): void {
-		const savedFirmware = storage.get(KEY_DEVICE_FIRMWARE);
-		if (savedFirmware != null) {
-			const parts = `${savedFirmware}`.split(".");
-			if (parts.length == 3) {
-				this.firmwareVersion.value = {
-					major: parseInt(parts[0], 10),
-					minor: parseInt(parts[1], 10),
-					revision: parseInt(parts[2], 10)
-				};
-			}
-		}
-		const savedNumber = storage.get(KEY_DEVICE_NUMBER);
-		if (savedNumber != null) {
-			this.deviceNumber.value = `${savedNumber}`;
-		}
-	}
-
 	applyFirmware(version: FirmwareVersion): void {
 		this.firmwareVersion.value = version;
-		storage.set(
-			KEY_DEVICE_FIRMWARE,
-			`${version.major}.${version.minor}.${version.revision}`,
-			0
-		);
 		this.device.touchState();
 	}
 
 	applyDeviceNumber(number: string): void {
 		this.deviceNumber.value = number;
-		storage.set(KEY_DEVICE_NUMBER, number, 0);
 		this.device.touchState();
 	}
 
+	/** 删除设备：和生物识别一起清，下次绑定从设备重新读。 */
 	clear(): void {
 		this.firmwareVersion.value = null;
 		this.deviceNumber.value = "";
-		storage.remove(KEY_DEVICE_FIRMWARE);
-		storage.remove(KEY_DEVICE_NUMBER);
 	}
 
 	/** 本地缺值时读一次（0x30 固件版本 / 0x32 设备编号），由 device-tick 首次连接调用。 */

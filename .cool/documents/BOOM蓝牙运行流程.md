@@ -10,7 +10,7 @@
 - 自动 GATT 业务统一进入 `DeviceGattScheduler` 队列，批量连接执行，避免事件、历史、校时等命令互相掺杂。
 - 加急任务会立即触发队列执行；历史补录由启动后的第一次心跳和每 60 秒的闸门检查触发（真正的连接还受最小间隔约束）。
 - 事件读取有两类来源：广播 `eventSeq` 变化入队；心跳保证「至少每小时读一次」，距上次发起读取满一小时就投一次（第 6 节）。
-- 连接初始化只准备 services / characteristics / notify，不自动读固件版本，不自动读 0x50。
+- 连接初始化只准备 services / characteristics / notify，不自动读固件版本，不自动读 0x50。固件版本 / 设备编号（`DeviceProfile`）只放内存、不落 storage；连接后由心跳发现缺值再入队 `device-info:read` 读 0x30 / 0x32，删除设备时一起清空，下次绑定重新读。
 - 历史补录是否值得连接只由一份本地事实决定：基准 `B` 落后 `stableCeiling` 多少秒。`broadcast_data.timestamp` 是本地数据的唯一事实来源，`hr/spo2/ppi` 是否为零不影响“本地已有”的判断。整段进度只由两个游标表达：`B`（读到哪）与 `C`（判到哪）；待补就是 `[B, stableCeiling)`，不落表。
 - 本地 PPI 原始数据只保留最近 30 天；早于保留窗口的时间不扫描、不展示为待补，也不会创建 GATT 任务。
 - 连接不再设时长上限：一次 flush 需要读多久就读多久，把窗口读到 `stableCeiling` 再断开。连接期间新产生的未记账秒不扩进本轮窗口，由下一次连接处理（第 7 节）。
@@ -1023,7 +1023,7 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 
 ## 14. 佩戴位置与生物识别配置（0x35 / 0x36）
 
-佩戴位置不是独立状态，它是 `vital_biometric_info_t` 的 `ppg_position` 字段（偏移 6，0~6）。**唯一事实来源是设备**；`device_wear_location` 只是缓存——未连接或读失败时用来展示，读到设备值就覆盖。
+佩戴位置不是独立状态，它是 `vital_biometric_info_t` 的 `ppg_position` 字段（偏移 6，0~6）。**唯一事实来源是设备**；本地只在内存里保留 `currentWearLocation` 镜像（不落 storage）——未连接或读失败时用来展示，读到设备值就覆盖。
 
 ### 14.1 为什么必须整包读写
 
@@ -1049,13 +1049,13 @@ App 切到后台时（`App.uvue` 的 `onHide`）会调 `flushArchiveNow()`：进
 
 ### 14.3 约束
 
-- **任何来源**的 0x35/0x36 响应（测试页、生产读写、设备主动回包）都走 `event-handler → biometric.applyInfo`：完整结构存 `biometric.info`，序号 `infoSeq`、时间 `infoReceivedAt`、位置镜像、storage 全由它更新。`event-handler` 不保留任何生物识别状态，页面显示只认 `biometric`，避免「读到了设备值但界面没变」。
+- **任何来源**的 0x35/0x36 响应（测试页、生产读写、设备主动回包）都走 `event-handler → biometric.applyInfo`：完整结构存 `biometric.info`，序号 `infoSeq`、时间 `infoReceivedAt`、位置镜像全由它更新。`event-handler` 不保留任何生物识别状态，页面显示只认 `biometric`，避免「读到了设备值但界面没变」。
 - **`applyInfo` 丢弃未初始化的回包**：设备重启后会先回一份空结构（身高/体重为 0，协议 2.1.1 的范围不允许 0），`isUninitializedBiometric` 识别后不落库，`info` 保持 null；心跳每轮都会再投一次 `maybeReadBiometric`，读请求走 scheduler 同名 key、同 key 只留一条，设备就绪的那一次自然补上。不丢弃的话界面会短暂显示「0 岁 · 0cm · 0kg」。同一判定也用于佩戴位置写回：设备没有有效整包时拒绝拼包，避免把 0 固化进设备。
 - 所有 0x35/0x36 走 `scheduler.runManualGattTask`（urgent），与历史读取、校时排同一个队列，不直接抢通道。
 - **0x35 写回包不可靠**：实测部分固件写完不回包（2.5s 无响应后连接被断开）。设置后固定 `sleep 150ms → 0x36 读回`，核对 `ppgPosition` 等于目标值才算成功，不拿写回包当唯一依据。
 - 本地缓存只跟随设备核对过的值：读回不一致按失败处理并回滚，不保留「假成功」。
 - `currentWearLocation` 是普通字段，更新后调 `touchState()`，不是 ref。
-- 删除设备时连缓存一起清（storage `device_wear_location`、`currentWearLocation`、`pendingWearLocation`），重新绑定从设备值重新读。
+- 删除设备时连内存缓存一起清（`currentWearLocation`、`pendingWearLocation`），重新绑定从设备值重新读。
 - 默认值 0（手腕），与协议一致；`normalizeWearLocation` 只接受协议值和数字字符串，不做旧中文值兼容。
 
 ### 14.4 生物识别配置（详情页）
